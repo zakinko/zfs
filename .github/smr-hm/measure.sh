@@ -10,7 +10,7 @@ off() { echo 0 > $cfg/$1/power; rmdir $cfg/$1; }
 
 echo "##### [$L] rig: host-managed null_blk, 512MiB, 64MiB zones"
 for conv in 2 0; do
-	D=$($H/nullb.sh hm$conv 512 1 64 $conv)
+	D=$($H/nullb.sh hm$conv 512 1 64 $conv) || exit 1
 	echo "### [$L] nr_conv=$conv dev=$D zoned=$(cat /sys/block/${D#/dev/}/queue/zoned) max_open=$(cat /sys/block/${D#/dev/}/queue/max_open_zones) max_active=$(cat /sys/block/${D#/dev/}/queue/max_active_zones)"
 	if [ $conv = 2 ]; then
 		echo "## rig proof: write not at wp of zone 2 must fail, at wp must work"
@@ -39,7 +39,7 @@ for conv in 2 0; do
 done
 
 echo "##### [$L] import path: pool made on a regular null_blk, then the same memory turned host-managed"
-D=$($H/nullb.sh conv 512 0)
+D=$($H/nullb.sh conv 512 0) || exit 1
 r zpool create -f q $D
 r dd if=/dev/urandom of=/q/f bs=1M count=16
 r zpool export q
