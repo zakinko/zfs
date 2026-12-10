@@ -71,7 +71,6 @@
 #include <scsi/sg.h>
 #include <sys/efi_partition.h>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <sys/mntent.h>
 #include <uuid/uuid.h>
 #include <blkid/blkid.h>
@@ -388,20 +387,19 @@ static char *zpool_sysfs_gets(char *path);
 static boolean_t
 is_host_managed(const char *path)
 {
-	struct stat64 sb;
-	char sysfs[MAXPATHLEN];
+	char real[MAXPATHLEN], sysfs[MAXPATHLEN];
 	const char *fmt[] = {
-		"/sys/dev/block/%u:%u/queue/zoned",
-		"/sys/dev/block/%u:%u/../queue/zoned",
+		"/sys/class/block/%s/queue/zoned",
+		"/sys/class/block/%s/../queue/zoned",
 	};
 	boolean_t hm = B_FALSE;
 
-	if (stat64(path, &sb) != 0 || !S_ISBLK(sb.st_mode))
+	if (realpath(path, real) == NULL)
 		return (B_FALSE);
 
 	for (size_t i = 0; i < sizeof (fmt) / sizeof (fmt[0]); i++) {
 		(void) snprintf(sysfs, sizeof (sysfs), fmt[i],
-		    major(sb.st_rdev), minor(sb.st_rdev));
+		    zfs_basename(real));
 		char *model = zpool_sysfs_gets(sysfs);
 		if (model == NULL)
 			continue;

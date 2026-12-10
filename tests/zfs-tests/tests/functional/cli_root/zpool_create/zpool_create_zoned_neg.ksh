@@ -58,8 +58,14 @@ echo 1 > $NB/zoned
 echo 64 > $NB/zone_size
 echo 2 > $NB/zone_nr_conv
 echo 1 > $NB/power || log_unsupported "null_blk does not support zoned"
-DEV=/dev/nullb$(cat $NB/index)
-block_device_wait $DEV
+block_device_wait
+# Newer null_blk names the disk after the configfs item.
+if [[ -e /sys/block/zfszoned ]]; then
+	DEV=/dev/zfszoned
+else
+	DEV=/dev/nullb$(cat $NB/index)
+fi
+[[ -b $DEV ]] || log_fail "no block device for $NB"
 [[ $(cat /sys/block/${DEV##*/}/queue/zoned) == "host-managed" ]] || \
     log_fail "$DEV is not host-managed"
 
