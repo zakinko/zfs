@@ -479,8 +479,28 @@ typedef enum {
 	VDEV_PROP_ANYRAID_CAP_TILES,
 	VDEV_PROP_ANYRAID_NUM_TILES,
 	VDEV_PROP_ANYRAID_TILE_SIZE,
+	VDEV_PROP_ZONED,
 	VDEV_NUM_PROPS
 } vdev_prop_t;
+
+/*
+ * Zoned model a leaf device reports for itself.  The values follow the
+ * ZONED field of the SCSI Block Device Characteristics VPD page (B1h) and
+ * the ZONED CAPABILITIES field of ATA IDENTIFY DEVICE word 69, bits 1:0:
+ * 00b not reported, 01b host aware, 10b device (drive) managed.  A host
+ * managed device is a peripheral device type of its own (14h) and is
+ * reported through the zoned block interface instead.
+ *
+ * Drive managed and host aware devices accept random writes and stage
+ * them in a persistent cache that is later rewritten into shingled
+ * zones.  Interior vdevs carry the largest model among their children.
+ */
+typedef enum {
+	VDEV_ZONED_NONE = 0,
+	VDEV_ZONED_HOST_AWARE,
+	VDEV_ZONED_DRIVE_MANAGED,
+	VDEV_ZONED_HOST_MANAGED,
+} vdev_zoned_t;
 
 /*
  * Different scheduling behaviors for vdev scheduler property.

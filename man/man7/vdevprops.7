@@ -134,6 +134,20 @@ See
 Indicates if a leaf device supports trim operations.
 .It Sy rotational
 Indicates whether the device backing this vdev uses rotating media.
+.It Sy zoned
+The zoned model the device backing this vdev reports for itself:
+.Sy none ,
+.Sy host-aware ,
+.Sy drive-managed
+or
+.Sy host-managed .
+A shingled (SMR) disk that manages its zones itself shows
+.Sy drive-managed
+or
+.Sy host-aware
+only if it reports so; one that does not shows
+.Sy none .
+For an interior vdev, the largest model among its children.
 .It anyraid_tile_capacity
 Only valid for
 .Sy AnyRAID

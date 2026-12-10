@@ -384,6 +384,14 @@ vdev_prop_init(void)
 		{ NULL }
 	};
 
+	static const zprop_index_t vdev_zoned_table[] = {
+		{ "none",		VDEV_ZONED_NONE },
+		{ "host-aware",		VDEV_ZONED_HOST_AWARE },
+		{ "drive-managed",	VDEV_ZONED_DRIVE_MANAGED },
+		{ "host-managed",	VDEV_ZONED_HOST_MANAGED },
+		{ NULL }
+	};
+
 	static const zprop_index_t vdev_alloc_bias_table[] = {
 		{ "none",	VDEV_BIAS_NONE },
 		{ "log",	VDEV_BIAS_LOG },
@@ -576,6 +584,10 @@ vdev_prop_init(void)
 	zprop_register_index(VDEV_PROP_ROTATIONAL, "rotational", 0,
 	    PROP_READONLY, ZFS_TYPE_VDEV, "on | off", "ROTATIONAL",
 	    boolean_table, sfeatures);
+	zprop_register_index(VDEV_PROP_ZONED, "zoned", VDEV_ZONED_NONE,
+	    PROP_READONLY, ZFS_TYPE_VDEV,
+	    "none | host-aware | drive-managed | host-managed", "ZONED",
+	    vdev_zoned_table, sfeatures);
 
 	/* hidden properties */
 	zprop_register_hidden(VDEV_PROP_NAME, "name", PROP_TYPE_STRING,

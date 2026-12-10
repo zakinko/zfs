@@ -585,6 +585,27 @@ vdev_count_leaves(spa_t *spa)
 	return (rc);
 }
 
+/*
+ * An interior vdev carries the largest zoned model among its children.
+ * Children come and go with attach, detach, replace and removal without
+ * the tree being reopened, so recompute it up to the root each time.
+ */
+static void
+vdev_zoned_update(vdev_t *vd)
+{
+	for (; vd != NULL; vd = vd->vdev_parent) {
+		vdev_zoned_t zoned = VDEV_ZONED_NONE;
+
+		for (uint64_t c = 0; c < vd->vdev_children; c++) {
+			vdev_t *cvd = vd->vdev_child[c];
+
+			if (cvd != NULL)
+				zoned = MAX(zoned, cvd->vdev_zoned);
+		}
+		vd->vdev_zoned = zoned;
+	}
+}
+
 void
 vdev_add_child(vdev_t *pvd, vdev_t *cvd)
 {
@@ -616,6 +637,7 @@ vdev_add_child(vdev_t *pvd, vdev_t *cvd)
 	pvd->vdev_child[id] = cvd;
 	pvd->vdev_nonrot &= cvd->vdev_nonrot;
 	pvd->vdev_has_trim |= cvd->vdev_has_trim;
+	vdev_zoned_update(pvd);
 
 	cvd->vdev_top = (pvd->vdev_top ? pvd->vdev_top: cvd);
 	ASSERT0P(cvd->vdev_top->vdev_parent->vdev_parent);
@@ -664,6 +686,8 @@ vdev_remove_child(vdev_t *pvd, vdev_t *cvd)
 		list_remove(&spa->spa_leaf_list, cvd);
 		spa->spa_leaf_list_gen++;
 	}
+
+	vdev_zoned_update(pvd);
 
 	/*
 	 * Walk up all ancestors to update guid sum.
@@ -1481,6 +1505,7 @@ vdev_add_parent(vdev_t *cvd, vdev_ops_t *ops)
 	mvd->vdev_state = cvd->vdev_state;
 	mvd->vdev_crtxg = cvd->vdev_crtxg;
 	mvd->vdev_nonrot = cvd->vdev_nonrot;
+	mvd->vdev_zoned = cvd->vdev_zoned;
 	mvd->vdev_has_trim = cvd->vdev_has_trim;
 
 	vdev_remove_child(pvd, cvd);
@@ -2088,6 +2113,7 @@ vdev_open_children_impl(vdev_t *vd, cred_t *cred,
 	taskq_t *tq = taskq_create("vdev_open", children, minclsyspri,
 	    children, children, TASKQ_PREPOPULATE);
 	vd->vdev_nonrot = B_TRUE;
+	vd->vdev_zoned = VDEV_ZONED_NONE;
 
 	for (int c = 0; c < children; c++) {
 		vdev_t *cvd = vd->vdev_child[c];
@@ -2117,6 +2143,7 @@ vdev_open_children_impl(vdev_t *vd, cred_t *cred,
 		    cvd->vdev_state <= VDEV_STATE_FAULTED)
 			continue;
 		vd->vdev_nonrot &= cvd->vdev_nonrot;
+		vd->vdev_zoned = MAX(vd->vdev_zoned, cvd->vdev_zoned);
 		vd->vdev_has_trim |= cvd->vdev_has_trim;
 	}
 
@@ -7183,6 +7210,10 @@ vdev_prop_get(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 			case VDEV_PROP_ROTATIONAL:
 				vdev_prop_add_list(outnvl, propname, NULL,
 				    !vd->vdev_nonrot, ZPROP_SRC_NONE);
+				continue;
+			case VDEV_PROP_ZONED:
+				vdev_prop_add_list(outnvl, propname, NULL,
+				    vd->vdev_zoned, ZPROP_SRC_NONE);
 				continue;
 			case VDEV_PROP_CHECKSUM_N:
 			case VDEV_PROP_CHECKSUM_T:
