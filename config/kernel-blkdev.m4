@@ -762,6 +762,34 @@ AC_DEFUN([ZFS_AC_KERNEL_BLKDEV_BLK_STS_RESV_CONFLICT], [
 	])
 ])
 
+dnl #
+dnl # 6.9 API change,
+dnl # bdev_zoned_model() and BLK_ZONED_HA were removed; host-aware
+dnl # devices are exposed as regular ones and bdev_is_zoned() is then
+dnl # true only for host-managed devices.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV_BDEV_ZONED_MODEL], [
+	ZFS_LINUX_TEST_SRC([bdev_zoned_model], [
+		#include <linux/blkdev.h>
+	], [
+		struct block_device *bdev = NULL;
+		enum blk_zoned_model m __attribute__ ((unused));
+
+		m = bdev_zoned_model(bdev);
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_BLKDEV_BDEV_ZONED_MODEL], [
+	AC_MSG_CHECKING([whether bdev_zoned_model() is available])
+	ZFS_LINUX_TEST_RESULT([bdev_zoned_model], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE(HAVE_BDEV_ZONED_MODEL, 1,
+		    [bdev_zoned_model() is available])
+	], [
+		AC_MSG_RESULT(no)
+	])
+])
+
 AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV], [
 	ZFS_AC_KERNEL_SRC_BLKDEV_GET_BY_PATH
 	ZFS_AC_KERNEL_SRC_BLKDEV_GET_BY_PATH_4ARG
@@ -787,6 +815,7 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV], [
 	ZFS_AC_KERNEL_SRC_BLKDEV_BLK_STS_RESV_CONFLICT
 	ZFS_AC_KERNEL_SRC_BLKDEV_BLK_MODE_T
 	ZFS_AC_KERNEL_SRC_BLKDEV_BD_MUTEX
+	ZFS_AC_KERNEL_SRC_BLKDEV_BDEV_ZONED_MODEL
 ])
 
 AC_DEFUN([ZFS_AC_KERNEL_BLKDEV], [
@@ -810,4 +839,5 @@ AC_DEFUN([ZFS_AC_KERNEL_BLKDEV], [
 	ZFS_AC_KERNEL_BLKDEV_BLK_STS_RESV_CONFLICT
 	ZFS_AC_KERNEL_BLKDEV_BLK_MODE_T
 	ZFS_AC_KERNEL_BLKDEV_BD_MUTEX
+	ZFS_AC_KERNEL_BLKDEV_BDEV_ZONED_MODEL
 ])

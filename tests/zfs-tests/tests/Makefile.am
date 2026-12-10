@@ -1229,6 +1229,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/cli_root/zpool_create/zpool_create_022_pos.ksh \
 	functional/cli_root/zpool_create/zpool_create_023_neg.ksh \
 	functional/cli_root/zpool_create/zpool_create_024_pos.ksh \
+	functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh \
 	functional/cli_root/zpool_create/zpool_create_anyraid_001_pos.ksh \
 	functional/cli_root/zpool_create/zpool_create_anyraid_002_pos.ksh \
 	functional/cli_root/zpool_create/zpool_create_anyraid_003_pos.ksh \

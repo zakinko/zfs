@@ -71,6 +71,7 @@
 #include <scsi/sg.h>
 #include <sys/efi_partition.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/mntent.h>
 #include <uuid/uuid.h>
 #include <blkid/blkid.h>
@@ -376,12 +377,54 @@ check_disk(const char *path, blkid_cache cache, int force,
 	return (err);
 }
 
+static char *zpool_sysfs_gets(char *path);
+
+/*
+ * The kernel refuses to open a host-managed zoned device, but the errno
+ * it can return reads as something else to "zpool add" and "zpool
+ * attach".  Say what is wrong before getting that far.  A partition has
+ * no queue directory of its own, so look at the disk above it as well.
+ */
+static boolean_t
+is_host_managed(const char *path)
+{
+	struct stat64 sb;
+	char sysfs[MAXPATHLEN];
+	const char *fmt[] = {
+		"/sys/dev/block/%u:%u/queue/zoned",
+		"/sys/dev/block/%u:%u/../queue/zoned",
+	};
+	boolean_t hm = B_FALSE;
+
+	if (stat64(path, &sb) != 0 || !S_ISBLK(sb.st_mode))
+		return (B_FALSE);
+
+	for (size_t i = 0; i < sizeof (fmt) / sizeof (fmt[0]); i++) {
+		(void) snprintf(sysfs, sizeof (sysfs), fmt[i],
+		    major(sb.st_rdev), minor(sb.st_rdev));
+		char *model = zpool_sysfs_gets(sysfs);
+		if (model == NULL)
+			continue;
+		hm = (strcmp(model, "host-managed") == 0);
+		free(model);
+		break;
+	}
+
+	return (hm);
+}
+
 int
 check_device(const char *path, boolean_t force,
     boolean_t isspare, boolean_t iswholedisk)
 {
 	blkid_cache cache;
 	int error;
+
+	if (is_host_managed(path)) {
+		(void) fprintf(stderr, "%s is a host-managed zoned device, "
+		    "which ZFS does not support.\n", path);
+		return (-1);
+	}
 
 	error = blkid_get_cache(&cache, NULL);
 	if (error != 0) {
