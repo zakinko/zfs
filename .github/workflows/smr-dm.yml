@@ -1,0 +1,77 @@
+name: smr-dm
+on:
+  push:
+    branches: [smr-dm-v1, smr-dm-v2]
+    paths: [.github/smr/run]
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "probe (rig only) or zfs (build and measure ZFS)"
+        default: probe
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    if: (inputs.stage || 'zfs') == 'probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fio; sudo apt-get install -y -qq linux-modules-extra-$(uname -r) || true
+          uname -r; free -m; nproc
+          sudo apt-get install -y -qq dm-zoned-tools || {
+            sudo apt-get install -y -qq libblkid-dev uuid-dev libdevmapper-dev libkmod-dev autoconf automake libtool pkg-config
+            git clone -q https://github.com/westerndigitalcorporation/dm-zoned-tools /var/tmp/dzt
+            (cd /var/tmp/dzt && sh ./autogen.sh >/dev/null && ./configure -q && make -s && sudo make -s install); }
+          dmzadm --version || true
+      - name: Rig
+        run: sudo sh .github/smr/rig.sh up
+      - name: Probe
+        run: sudo env ROUND=$(cat .github/smr/round 2>/dev/null || echo 1) OUT=$RUNNER_TEMP/out sh .github/smr/probe.sh
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | grep -iE 'null|dm-zoned|dmz' | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smr-probe
+          path: ${{ runner.temp }}/out
+  zfs:
+    if: (inputs.stage || 'zfs') != 'probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fio bc build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) libdevmapper-dev libkmod-dev pkg-config
+          git clone -q https://github.com/westerndigitalcorporation/dm-zoned-tools /var/tmp/dzt
+          (cd /var/tmp/dzt && sh ./autogen.sh >/dev/null && ./configure -q && make -s && sudo make -s install)
+      - name: Build
+        run: |
+          ./autogen.sh >/dev/null
+          ./configure --with-config=all > configure.log
+          make -s -j$(nproc) 2>&1 | tee build.log | grep -E 'warning|error' || true
+          sudo make -s install >/dev/null; sudo ldconfig; sudo depmod -a; sudo modprobe zfs
+          zpool version
+          cat /sys/module/zfs/parameters/metaslab_lba_weighting_enabled
+      - name: Rig
+        run: sudo env SIZE_MB=3072 SRC=2560 sh .github/smr/rig.sh up
+      - name: Measure
+        run: sudo env ROUND=$(cat .github/smr/round 2>/dev/null || echo 1) OUT=$RUNNER_TEMP/out sh .github/smr/${{ inputs.script || 'zfs-measure.sh' }} 2>&1 | tee $RUNNER_TEMP/measure.log
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | grep -iE 'zfs|dm-zoned|dmz|smr|hung|blocked' | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smr-zfs
+          path: ${{ runner.temp }}

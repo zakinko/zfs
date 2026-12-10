@@ -1,0 +1,103 @@
+name: smr-zts
+on:
+  push:
+    branches: [smr-dm-v1, smr-dm-v2]
+    paths: [.github/smr/zts]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) ksh fio acl attr bc lsscsi \
+            parted mandoc
+          sudo apt-get install -y -qq linux-modules-extra-$(uname -r) || true
+          chmod a+rx $HOME
+      - name: Build
+        run: |
+          set -o pipefail
+          ./autogen.sh >/dev/null
+          ./configure --enable-debug --with-config=all > configure.log
+          grep -E 'vpd_pgb1' configure.log
+          make -s -j$(nproc) 2>&1 | tee build.log
+          ! grep -E '(vdev_disk|vdev|metaslab|zpool_prop)\.c:.*(warning|error):' build.log
+      - name: Style
+        run: |
+          make -s cstyle
+          make -s mancheck
+      - name: scsi_debug with zoned_cap
+        run: |
+          sh .github/smr/scsi-debug-zoned.sh $RUNNER_TEMP/sdz
+          sudo mkdir -p /lib/modules/$(uname -r)/updates
+          sudo cp $RUNNER_TEMP/sdz/scsi_debug.ko /lib/modules/$(uname -r)/updates/
+          sudo depmod -a
+          modinfo -p scsi_debug | grep zoned_cap
+      - name: ZTS
+        run: |
+          sudo ./scripts/zfs-helpers.sh -i
+          sudo ./scripts/zfs.sh
+          mkdir -p $RUNNER_TEMP/out
+          for t in vdev_get_001_pos vdev_get_all vdev_get_zoned; do
+            ./scripts/zfs-tests.sh -v -t tests/functional/cli_root/zpool_get/$t 2>&1 |
+              tee -a $RUNNER_TEMP/out/zts.log | grep -E '\[(PASS|FAIL|SKIP|KILLED)\]'
+          done
+          grep -q 'vdev_get_zoned.*\[PASS\]' $RUNNER_TEMP/out/zts.log
+          sudo grep -q 'SUCCESS: test drive-managed = drive-managed' /var/tmp/test_results/current/log
+          ! grep -q '\[FAIL\]' $RUNNER_TEMP/out/zts.log
+      - name: Detail
+        if: always()
+        run: |
+          for f in /var/tmp/test_results/current/log; do sudo grep -B2 -A40 'vdev_get_zoned' $f | head -80; done || true
+          sudo dmesg | tail -30
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          mem: 8192
+          run: sh .github/smr/freebsd-zoned.sh
+  commits:
+    # Each commit of the series builds on its own.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r)
+      - name: Build each commit
+        run: |
+          set -o pipefail
+          git remote add upstream https://github.com/openzfs/zfs.git
+          git fetch -q upstream master
+          prev=
+          for c in $(git rev-list --reverse upstream/master..HEAD); do
+            git checkout -q $c
+            echo "== $(git log -1 --format='%h %s')"
+            if [ -z "$prev" ] || ! git diff --quiet $prev $c -- config configure.ac; then
+              ./autogen.sh >/dev/null
+              ./configure --enable-debug --with-config=all >/dev/null
+            fi
+            make -s -j$(nproc) >build.log 2>&1 || { tail -40 build.log; exit 1; }
+            prev=$c
+          done
