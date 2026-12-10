@@ -14,8 +14,9 @@ for conv in 2 0; do
 	echo "### [$L] nr_conv=$conv dev=$D zoned=$(cat /sys/block/${D#/dev/}/queue/zoned) max_open=$(cat /sys/block/${D#/dev/}/queue/max_open_zones) max_active=$(cat /sys/block/${D#/dev/}/queue/max_active_zones)"
 	if [ $conv = 2 ]; then
 		echo "## rig proof: write not at wp of zone 2 must fail, at wp must work"
-		r dd if=/dev/zero of=$D bs=4k count=1 seek=$((128*256+1)) oflag=direct
 		r dd if=/dev/zero of=$D bs=4k count=1 seek=$((128*256)) oflag=direct
+		r dd if=/dev/zero of=$D bs=4k count=1 seek=$((128*256+1)) oflag=direct
+		r dd if=/dev/zero of=$D bs=4k count=1 seek=$((128*256+3)) oflag=direct
 		r dd if=/dev/zero of=$D bs=4k count=1 seek=$((128*256)) oflag=direct
 		blkzone report -o $((128*2048)) -c 1 $D
 		r blkzone reset $D
@@ -49,10 +50,13 @@ if echo 1 > $cfg/conv/power; then
 	udevadm settle
 	echo "zoned=$(cat /sys/block/${D#/dev/}/queue/zoned)"
 	dmesg -C
-	r zpool import -d /dev q
-	r zpool status -v q
+	r timeout 300 zpool import -d /dev q
+	r timeout 30 zpool status -v q
+	r timeout 30 zpool events
+	dmesg | tail -20
+	ps -eo pid,stat,wchan:30,cmd | grep -E 'zpool|txg' | head
 	echo "## dbgmsg:"; tail -15 /proc/spl/kstat/zfs/dbgmsg
-	zpool export q 2>/dev/null; zpool destroy -f q 2>/dev/null
+	timeout 60 zpool export q 2>/dev/null; timeout 60 zpool destroy -f q 2>/dev/null || { echo 'q is stuck; leaving the device'; exit 0; }
 else
 	echo "null_blk would not change zoned on the same device"
 fi
