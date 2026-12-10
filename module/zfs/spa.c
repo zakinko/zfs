@@ -8630,6 +8630,28 @@ spa_vdev_attach(spa_t *spa, uint64_t guid, nvlist_t *nvroot, int replacing,
 		return (spa_vdev_exit(spa, newrootvd, txg, error));
 
 	/*
+	 * A healing resilver writes the new disk in the order the scan
+	 * issues blocks; a sequential rebuild writes it in LBA order, which
+	 * is the order a drive-managed SMR disk takes without going through
+	 * its persistent cache.  Unless asked otherwise, rebuild when the new
+	 * disk or the vdev it joins is drive-managed and a rebuild is allowed
+	 * there; the checks below are the ones an explicit rebuild must pass.
+	 */
+	if (!rebuild && !raidz && zfs_rebuild_drive_managed &&
+	    (newvd->vdev_drive_managed ||
+	    oldvd->vdev_top->vdev_drive_managed) &&
+	    spa_feature_is_enabled(spa, SPA_FEATURE_DEVICE_REBUILD) &&
+	    !dsl_scan_resilvering(spa_get_dsl(spa)) &&
+	    !dsl_scan_resilver_scheduled(spa_get_dsl(spa))) {
+		tvd = (pvd->vdev_top != NULL) ? pvd->vdev_top : pvd;
+		if (tvd->vdev_ops == &vdev_mirror_ops ||
+		    tvd->vdev_ops == &vdev_root_ops ||
+		    tvd->vdev_ops == &vdev_anyraid_ops ||
+		    tvd->vdev_ops == &vdev_draid_ops)
+			rebuild = B_TRUE;
+	}
+
+	/*
 	 * Spares can't replace logs
 	 */
 	if (oldvd->vdev_top->vdev_islog && newvd->vdev_isspare)

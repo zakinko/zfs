@@ -2299,6 +2299,21 @@ Include cache hits in read history
 Maximum read segment size to issue when sequentially resilvering a
 top-level vdev.
 .
+.It Sy zfs_rebuild_drive_managed Ns = Ns Sy 1 Ns | Ns 0 Pq int
+When a device is attached or replaced without
+.Fl s ,
+and the new device or the vdev it joins is a drive-managed SMR disk
+.Po see the
+.Sy zoned
+and
+.Sy smr
+vdev properties
+.Pc ,
+resilver it with a sequential rebuild, as
+.Fl s
+would.
+A sequential rebuild writes the new device in LBA order.
+.
 .It Sy zfs_rebuild_scrub_enabled Ns = Ns Sy 1 Ns | Ns 0 Pq int
 Automatically start a pool scrub when the last active sequential resilver
 completes in order to verify the checksums of all blocks which have been

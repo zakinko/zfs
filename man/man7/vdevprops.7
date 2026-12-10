@@ -256,6 +256,8 @@ Always, for a drive-managed SMR disk that does not report itself.
 .It Ar off
 Never.
 .El
+A vdev with such a disk is resilvered with a sequential rebuild by default
+.Pq Sy zfs_rebuild_drive_managed .
 .It Sy alloc_bias Ns = Ns Sy none Ns | Ns Sy log Ns | Ns Sy special Ns | Ns Sy dedup
 Controls the allocation class for a top-level vdev.
 Changes take effect after an export and import of the pool.

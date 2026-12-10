@@ -24,7 +24,8 @@
 #    reports no ZONED value), a disk reporting drive managed in its Block
 #    Device Characteristics VPD page shows drive-managed, and so does the
 #    mirror holding it next to a file vdev, and the root.  Detaching it
-#    and attaching it again moves the mirror and the root with it.
+#    and attaching it again moves the mirror and the root with it, and
+#    the attach is a sequential rebuild though -s was not given.
 #
 
 verify_runnable "global"
@@ -79,7 +80,12 @@ log_must test "$(zoned_of $TESTPOOL1 mirror-0)" = "drive-managed"
 log_must test "$(zoned_of $TESTPOOL1 root)" = "drive-managed"
 log_must zpool detach $TESTPOOL1 $DISK
 log_must test "$(zoned_of $TESTPOOL1 root)" = "none"
+log_must zpool events -c
 log_must zpool attach -w $TESTPOOL1 $FILE1 $DISK
+# Attaching a drive-managed disk rebuilds sequentially without -s.
+log_must eval "zpool events -vH $TESTPOOL1 |
+    grep -q 'resilver_type = \"sequential\"'"
+log_must zpool wait -t scrub $TESTPOOL1
 log_must test "$(zoned_of $TESTPOOL1 mirror-0)" = "drive-managed"
 log_must test "$(zoned_of $TESTPOOL1 root)" = "drive-managed"
 

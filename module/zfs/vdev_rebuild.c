@@ -124,6 +124,14 @@ static uint64_t zfs_rebuild_vdev_limit = 64 << 20;
 static int zfs_rebuild_scrub_enabled = 1;
 
 /*
+ * When a disk is attached or replaced without asking for a sequential
+ * rebuild, and the new disk or the vdev it joins is a drive-managed SMR
+ * disk (vdev_drive_managed), rebuild sequentially anyway; see
+ * spa_vdev_attach().
+ */
+int zfs_rebuild_drive_managed = 1;
+
+/*
  * For vdev_rebuild_initiate_sync() and vdev_rebuild_reset_sync().
  */
 static __attribute__((noreturn)) void vdev_rebuild_thread(void *arg);
@@ -1226,3 +1234,6 @@ ZFS_MODULE_PARAM(zfs, zfs_, rebuild_vdev_limit, U64, ZMOD_RW,
 
 ZFS_MODULE_PARAM(zfs, zfs_, rebuild_scrub_enabled, INT, ZMOD_RW,
 	"Automatically scrub after sequential resilver completes");
+
+ZFS_MODULE_PARAM(zfs, zfs_, rebuild_drive_managed, INT, ZMOD_RW,
+	"Resilver drive-managed SMR disks sequentially by default");

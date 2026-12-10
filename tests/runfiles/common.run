@@ -1151,7 +1151,7 @@ tests = ['slog_001_pos', 'slog_002_pos', 'slog_003_pos', 'slog_004_pos',
 tags = ['functional', 'slog']
 
 [tests/functional/smr]
-tests = ['smr_prop']
+tests = ['smr_prop', 'smr_rebuild']
 tags = ['functional', 'smr']
 
 [tests/functional/snapdir]
