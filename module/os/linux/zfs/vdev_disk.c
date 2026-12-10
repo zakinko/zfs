@@ -294,6 +294,16 @@ vdev_path_backing_permission(struct path *path, int mask)
 #endif
 }
 
+static boolean_t
+vdev_disk_is_host_managed(struct block_device *bdev)
+{
+#ifdef HAVE_BDEV_ZONED_MODEL
+	return (bdev_zoned_model(bdev) == BLK_ZONED_HM);
+#else
+	return (bdev_is_zoned(bdev));
+#endif
+}
+
 static int
 vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
     uint64_t *logical_ashift, uint64_t *physical_ashift, cred_t *cr)
@@ -493,6 +503,20 @@ vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
 	rw_exit(&vd->vd_lock);
 
 	struct block_device *bdev = BDH_BDEV(vd->vd_bdh);
+
+	/*
+	 * A host-managed zoned device fails any write that is not at the
+	 * write pointer of its zone.  The allocator places blocks anywhere
+	 * and the labels are rewritten in place, so a pool on one would
+	 * take write errors as soon as it is used.  Refuse it here, where
+	 * create, add, attach, replace and import all pass.  Host-aware
+	 * devices accept random writes and are left alone.
+	 */
+	if (vdev_disk_is_host_managed(bdev)) {
+		v->vdev_stat.vs_aux = VDEV_AUX_OPEN_FAILED;
+		vdev_dbgmsg(v, "host-managed zoned device is not supported");
+		return (SET_ERROR(ENOTSUP));
+	}
 
 	/*  Determine the physical block size */
 	int physical_block_size = bdev_physical_block_size(bdev);

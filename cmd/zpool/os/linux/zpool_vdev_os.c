@@ -376,12 +376,53 @@ check_disk(const char *path, blkid_cache cache, int force,
 	return (err);
 }
 
+static char *zpool_sysfs_gets(char *path);
+
+/*
+ * The kernel refuses to open a host-managed zoned device, but the errno
+ * it can return reads as something else to "zpool add" and "zpool
+ * attach".  Say what is wrong before getting that far.  A partition has
+ * no queue directory of its own, so look at the disk above it as well.
+ */
+static boolean_t
+is_host_managed(const char *path)
+{
+	char real[MAXPATHLEN], sysfs[MAXPATHLEN];
+	const char *fmt[] = {
+		"/sys/class/block/%s/queue/zoned",
+		"/sys/class/block/%s/../queue/zoned",
+	};
+	boolean_t hm = B_FALSE;
+
+	if (realpath(path, real) == NULL)
+		return (B_FALSE);
+
+	for (size_t i = 0; i < sizeof (fmt) / sizeof (fmt[0]); i++) {
+		(void) snprintf(sysfs, sizeof (sysfs), fmt[i],
+		    zfs_basename(real));
+		char *model = zpool_sysfs_gets(sysfs);
+		if (model == NULL)
+			continue;
+		hm = (strcmp(model, "host-managed") == 0);
+		free(model);
+		break;
+	}
+
+	return (hm);
+}
+
 int
 check_device(const char *path, boolean_t force,
     boolean_t isspare, boolean_t iswholedisk)
 {
 	blkid_cache cache;
 	int error;
+
+	if (is_host_managed(path)) {
+		(void) fprintf(stderr, "%s is a host-managed zoned device, "
+		    "which ZFS does not support.\n", path);
+		return (-1);
+	}
 
 	error = blkid_get_cache(&cache, NULL);
 	if (error != 0) {
