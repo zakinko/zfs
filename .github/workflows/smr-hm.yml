@@ -73,3 +73,23 @@ jobs:
         path: |
           branch.log
           /var/tmp/test_results/
+
+  old-kernel-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build the module against 5.15 headers
+      run: |
+        sudo apt-get update -q
+        .github/workflows/scripts/debian-user-deps.sh libelf-dev libudev-dev \
+          libaio-dev libattr1-dev libffi-dev python3-dev
+        h=$(apt-cache search --names-only '^linux-headers-5\.15\.0-[0-9]+-generic$' | sort -V | tail -1 | cut -d' ' -f1)
+        sudo apt-get install -yq $h
+        k=/usr/src/${h#linux-headers-}
+        ./autogen.sh >/dev/null
+        ./configure --with-config=kernel --with-linux=$k --with-linux-obj=$k >configure.log
+        grep zoned_model configure.log
+        grep -q 'define HAVE_BDEV_ZONED_MODEL 1' zfs_config.h
+        make -j$(nproc) -s >build.log 2>&1 || { tail -60 build.log; exit 1; }
+        ls -l module/zfs.ko
