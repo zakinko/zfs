@@ -19,6 +19,14 @@
  * Copyright (c) 2026, TrueNAS.
  */
 
+#ifdef HAVE_SCSI_VPD_PGB1
+/*
+ * scsi_proto.h names the SCSI VERIFY(10) opcode VERIFY, which is also
+ * the SPL assertion, so take the SCSI headers first and drop the opcode.
+ */
+#include <scsi/scsi_device.h>
+#undef VERIFY
+#endif
 #include <sys/zfs_context.h>
 #include <sys/spa_impl.h>
 #include <sys/vdev_disk.h>
@@ -280,6 +288,54 @@ vdev_blkdev_put(zfs_bdev_handle_t *bdh, spa_mode_t smode, void *holder)
 #endif
 }
 
+/*
+ * The zoned model of the disk under bdev.  A drive managed or host aware
+ * disk is used as an ordinary block device, so the block layer does not
+ * know about it; only the SCSI disk driver does.  It keeps the Block
+ * Device Characteristics VPD page (B1h) of the device, and libata builds
+ * that page for SATA disks from IDENTIFY DEVICE word 69, so both reach
+ * byte 8 bits 5:4 (ZONED) here.  A host managed disk has no ZONED value
+ * of its own; the block layer knows it as a zoned queue.  Before 6.8 the
+ * block layer also took host aware disks for zoned queues, and told the
+ * two apart only through bdev_zoned_model().
+ */
+static vdev_zoned_t
+vdev_disk_zoned(struct block_device *bdev)
+{
+#ifdef HAVE_BDEV_ZONED_MODEL
+	switch (bdev_zoned_model(bdev)) {
+	case BLK_ZONED_HM:
+		return (VDEV_ZONED_HOST_MANAGED);
+	case BLK_ZONED_HA:
+		return (VDEV_ZONED_HOST_AWARE);
+	default:
+		break;
+	}
+#else
+	if (bdev_is_zoned(bdev))
+		return (VDEV_ZONED_HOST_MANAGED);
+#endif
+#ifdef HAVE_SCSI_VPD_PGB1
+	struct device *dev = disk_to_dev(bdev->bd_disk)->parent;
+	uint8_t zoned = 0;
+
+	if (dev != NULL && scsi_is_sdev_device(dev)) {
+		struct scsi_vpd *vpd;
+
+		rcu_read_lock();
+		vpd = rcu_dereference(to_scsi_device(dev)->vpd_pgb1);
+		if (vpd != NULL && vpd->len > 8)
+			zoned = (vpd->data[8] >> 4) & 0x3;
+		rcu_read_unlock();
+	}
+	if (zoned == 0x1)
+		return (VDEV_ZONED_HOST_AWARE);
+	if (zoned == 0x2)
+		return (VDEV_ZONED_DRIVE_MANAGED);
+#endif
+	return (VDEV_ZONED_NONE);
+}
+
 static int
 vdev_path_backing_permission(struct path *path, int mask)
 {
@@ -518,6 +574,8 @@ vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
 #else
 	v->vdev_nonrot = blk_queue_nonrot(bdev_get_queue(bdev));
 #endif
+
+	v->vdev_zoned = vdev_disk_zoned(bdev);
 
 	/* Is backed by a block device. */
 	v->vdev_is_blkdev = B_TRUE;
