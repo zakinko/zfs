@@ -1,0 +1,71 @@
+name: smr-hm
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'smr-hm-*' ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+    - name: Stock zfs on a host-managed device
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq zfsutils-linux
+        .github/smr-hm/null_blk.sh
+        uname -a
+        sudo modprobe zfs
+        cat /sys/module/zfs/version
+        sudo .github/smr-hm/measure.sh stock 2>&1 | tee stock.log
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: smr-hm-stock
+        path: stock.log
+
+  branch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+    - uses: actions/checkout@v4
+    - name: Dependencies
+      run: |
+        sudo apt-get update -q
+        .github/workflows/scripts/debian-user-deps.sh \
+          acl attr bc fio ksh libaio-dev libattr1-dev libcurl4-openssl-dev \
+          libelf-dev libffi-dev libudev-dev linux-headers-$(uname -r) \
+          parted python3 python3-cffi python3-dev python3-packaging \
+          python3-setuptools xxhash
+        .github/smr-hm/null_blk.sh
+        for i in $(find /lib/modules -name zfs -type d); do sudo rm -rf $i; done
+    - name: Build
+      run: |
+        ./autogen.sh >/dev/null
+        ./configure --enable-debug --prefix=/usr --sysconfdir=/etc \
+          --localstatedir=/var >configure.log
+        grep -i zoned_model configure.log || grep -n bdev_zoned_model config.log | tail -3
+        make -j$(nproc) -s >build.log 2>&1 || { tail -60 build.log; exit 1; }
+        sudo make -s install >/dev/null
+        sudo ldconfig; sudo depmod
+        sudo modprobe zfs
+    - name: Branch zfs on a host-managed device
+      run: sudo .github/smr-hm/measure.sh branch 2>&1 | tee branch.log
+    - name: ZTS
+      run: |
+        sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
+        ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts \
+          -t tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: smr-hm-branch
+        path: |
+          branch.log
+          /var/tmp/test_results/
