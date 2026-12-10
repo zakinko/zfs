@@ -47,6 +47,13 @@ $ZPOOL get -H zoned zt mirror-0 $DA /var/tmp/f1
 [ "$($ZPOOL get -Ho value zoned zt mirror-0)" = drive-managed ]
 [ "$($ZPOOL get -Ho value zoned zt /var/tmp/f1)" = none ]
 [ "$($ZPOOL get -Ho value zoned zt root)" = drive-managed ]
+# attaching the drive-managed disk again rebuilds sequentially without -s
+$ZPOOL detach zt $DA
+$ZPOOL events -c
+$ZPOOL attach -w zt /var/tmp/f1 /dev/$DA
+$ZPOOL events -vH zt | grep 'resilver_type'
+$ZPOOL events -vH zt | grep -q 'resilver_type = "sequential"'
+$ZPOOL wait -t scrub zt
 $ZPOOL destroy zt
 
 gpart create -s gpt $DA
@@ -56,3 +63,25 @@ $ZPOOL get -H zoned zt ${DA}p1
 [ "$($ZPOOL get -Ho value zoned zt ${DA}p1)" = drive-managed ]
 $ZPOOL destroy zt
 echo "PASS: freebsd zoned"
+
+# ZTS, as an unprivileged user with sudo, as zfs-tests.sh wants
+pkg install -y ksh93 sudo bash python3 >/dev/null
+pw useradd zts -m -s /bin/sh 2>/dev/null || true
+echo 'zts ALL=(ALL) NOPASSWD: ALL' > /usr/local/etc/sudoers.d/zts
+chmod a+rx . ..
+chown -R zts .
+rc=0
+for t in cli_root/zpool_get/vdev_get_001_pos cli_root/zpool_get/vdev_get_zoned \
+    smr/smr_prop smr/smr_rebuild; do
+	sleep 2	# test-runner names its result directory by the second
+	su -m zts -c "./scripts/zfs-tests.sh -v -t tests/functional/$t" \
+	    >/var/tmp/zts.one 2>&1 || true
+	cat /var/tmp/zts.one >> /var/tmp/zts.log
+	grep -E '\[(PASS|FAIL|SKIP|KILLED)\]' /var/tmp/zts.one || tail -30 /var/tmp/zts.one
+	grep -A80 "$(basename $t) (run as" /var/tmp/test_results/current/log 2>/dev/null |
+	    grep -E 'ERROR|NOTE|FAIL' | head -30 || true
+done
+grep -q 'smr_rebuild.*\[PASS\]' /var/tmp/zts.log
+grep -q 'smr_prop.*\[PASS\]' /var/tmp/zts.log
+! grep -q '\[FAIL\]' /var/tmp/zts.log
+echo "PASS: freebsd zts"

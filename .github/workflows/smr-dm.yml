@@ -1,7 +1,7 @@
 name: smr-dm
 on:
   push:
-    branches: [smr-dm-v1, smr-dm-v2]
+    branches: [smr-dm-v2, smr-dm-v3, smr-dm-v3-wip]
     paths: [.github/smr/run]
   workflow_dispatch:
     inputs:
@@ -60,8 +60,11 @@ jobs:
           ./autogen.sh >/dev/null
           ./configure --with-config=all > configure.log
           make -s -j$(nproc) 2>&1 | tee build.log | grep -E 'warning|error' || true
-          sudo make -s install >/dev/null; sudo ldconfig; sudo depmod -a; sudo modprobe zfs
-          zpool version
+          sudo make -s install >/dev/null; sudo ldconfig
+          # the runner kernel ships its own zfs.ko; load the tree's
+          sudo ./scripts/zfs.sh
+          cat /sys/module/zfs/version
+          ls /sys/module/zfs/parameters/zfs_rebuild_drive_managed
           cat /sys/module/zfs/parameters/metaslab_lba_weighting_enabled
       - name: Rig
         run: sudo env SIZE_MB=3072 SRC=2560 sh .github/smr/rig.sh up

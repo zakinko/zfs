@@ -33,7 +33,7 @@ PY
 
 # 1. Random overwrite of a half-full pool.  $3 is a list of
 # parameter=value settings to apply first; everything is put back after.
-DEFAULTS="zfs_rebuild_max_segment zfs_scan_vdev_limit metaslab_lba_weighting_enabled metaslab_df_use_largest_segment zfs_metaslab_fragmentation_threshold zfs_vdev_aggregation_limit zfs_vdev_write_gap_limit"
+DEFAULTS="zfs_rebuild_drive_managed zfs_rebuild_max_segment zfs_scan_vdev_limit metaslab_lba_weighting_enabled metaslab_df_use_largest_segment zfs_metaslab_fragmentation_threshold zfs_vdev_aggregation_limit zfs_vdev_write_gap_limit"
 for k in $DEFAULTS; do eval "def_$k=$(cat $P/$k)"; done
 overwrite() {	# tag dev "k=v ..."
 	tag=$1; dev=$2
@@ -42,6 +42,8 @@ overwrite() {	# tag dev "k=v ..."
 	fresh $dev
 	zpool create -f -o ashift=12 -O compression=off -O recordsize=128k \
 	    -O atime=off ow $dev
+	[ -n "$SMRPROP" ] && zpool set smr=$SMRPROP ow $(zpool list -vHP ow | awk 'NR==2 {print $1}')
+	zpool get -H rotational,zoned,smr ow $(zpool list -vHP ow | awk 'NR==2 {print $1}') | awk '{printf "%s=%s ", $2, $3} END {print ""}'
 	fio --name=fill --filename=/ow/f --rw=write --bs=1M --size=${FILL:-1500M} \
 	    --end_fsync=1 >/dev/null
 	fio --name=$tag --filename=/ow/f --rw=randwrite --bs=128k --size=${FILL:-1500M} \
@@ -63,6 +65,7 @@ resilver() {	# tag dev mode(-s or "") ["k=v ..."]
 	blkdiscard -f $SRC || true
 	zpool create -f -o ashift=12 -O compression=off -O recordsize=128k \
 	    -O atime=off rs $SRC
+	[ -n "$SMRPROP" ] && zpool set smr=$SMRPROP rs $SRC
 	fio --name=fill --filename=/rs/f --rw=write --bs=1M --size=${FILL:-1500M} \
 	    --end_fsync=1 >/dev/null
 	# fragment it, so the healing resilver walks blocks out of LBA order
@@ -74,9 +77,11 @@ resilver() {	# tag dev mode(-s or "") ["k=v ..."]
 	done
 	zpool sync rs
 	t0=$(date +%s.%N)
+	zpool events -c >/dev/null
 	zpool attach -f $3 rs $SRC $dev
 	zpool wait -t resilver rs
 	t1=$(date +%s.%N)
+	echo "$tag $(zpool events -vH rs | grep -o 'resilver_type = "[a-z]*"' | tail -1)"
 	echo "$tag resilver_s=$(echo "$t1 - $t0" | bc) alloc=$(zpool list -Hpo alloc rs)"
 	zpool status rs | grep -E 'scan|resilver' | head -2
 	zpool wait -t scrub rs || true
@@ -107,5 +112,15 @@ resilver smr-seq2 $SMR -s
 resilver smr-seq-seg16m $SMR -s "zfs_rebuild_max_segment=16777216 zfs_vdev_aggregation_limit=16777216"
 resilver smr-heal-agg16m $SMR "" "zfs_vdev_aggregation_limit=16777216 zfs_vdev_write_gap_limit=131072"
 resilver cmr-seq-seg16m $CMR -s "zfs_rebuild_max_segment=16777216 zfs_vdev_aggregation_limit=16777216"
+;;
+3)
+SMRPROP=
+# the sequential rebuild, switched on through smr=on (dm-zoned does not
+# report a zoned model), against the same with it off
+for n in 1 2; do
+SMRPROP=on; resilver smr-default-dm-$n $SMR "" "zfs_rebuild_drive_managed=1"
+SMRPROP=on; resilver smr-default-off-$n $SMR "" "zfs_rebuild_drive_managed=0"
+done
+SMRPROP=
 ;;
 esac

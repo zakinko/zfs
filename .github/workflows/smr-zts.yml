@@ -1,7 +1,7 @@
 name: smr-zts
 on:
   push:
-    branches: [smr-dm-v1, smr-dm-v2]
+    branches: [smr-dm-v2, smr-dm-v3, smr-dm-v3-wip]
     paths: [.github/smr/zts]
   workflow_dispatch:
 concurrency:
@@ -47,21 +47,26 @@ jobs:
           sudo ./scripts/zfs-helpers.sh -i
           sudo ./scripts/zfs.sh
           mkdir -p $RUNNER_TEMP/out
-          for t in vdev_get_001_pos vdev_get_all vdev_get_zoned; do
-            ./scripts/zfs-tests.sh -v -t tests/functional/cli_root/zpool_get/$t 2>&1 |
+          for t in cli_root/zpool_get/vdev_get_001_pos cli_root/zpool_get/vdev_get_all \
+              smr/smr_prop smr/smr_rebuild cli_root/zpool_get/vdev_get_zoned; do
+            sleep 2  # test-runner names its result directory by the second
+            ./scripts/zfs-tests.sh -v -t tests/functional/$t 2>&1 |
               tee -a $RUNNER_TEMP/out/zts.log | grep -E '\[(PASS|FAIL|SKIP|KILLED)\]'
           done
-          grep -q 'vdev_get_zoned.*\[PASS\]' $RUNNER_TEMP/out/zts.log
+          for t in vdev_get_zoned smr_prop smr_rebuild; do
+            grep -q "$t.*\[PASS\]" $RUNNER_TEMP/out/zts.log
+          done
           sudo grep -q 'SUCCESS: test drive-managed = drive-managed' /var/tmp/test_results/current/log
+          sudo grep -q 'resilver_type' /var/tmp/test_results/current/log
           ! grep -q '\[FAIL\]' $RUNNER_TEMP/out/zts.log
       - name: Detail
         if: always()
         run: |
-          for f in /var/tmp/test_results/current/log; do sudo grep -B2 -A40 'vdev_get_zoned' $f | head -80; done || true
+          sudo sh -c 'for d in /var/tmp/test_results/2*; do grep -E "Test:|ERROR|NOTE|FAIL" $d/log | grep -v "SUCCESS" | tail -25; done' || true
           sudo dmesg | tail -30
   freebsd:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
