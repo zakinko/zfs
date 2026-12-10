@@ -792,6 +792,79 @@ vdev_geom_open_by_path(vdev_t *vd, int check_guid)
 	return (cp);
 }
 
+/*
+ * The zoned model of the disk under cp.  ada(4) and da(4) learn it from
+ * IDENTIFY DEVICE word 69 and from the Block Device Characteristics VPD
+ * page, or from a quirk for disks that do not report it, and answer
+ * DISK_ZONE_GET_PARAMS.  Only the disk answers; a partition fails
+ * BIO_ZONE with EOPNOTSUPP, so follow single-consumer geoms down to the
+ * disk and ask it through a consumer of our own.  The consumer lives in
+ * a geom of its own so that vdev_geom_attach() never picks it up.
+ */
+static vdev_zoned_t
+vdev_geom_zoned(struct g_consumer *cp)
+{
+	struct disk_zone_args zone_args;
+	struct g_provider *pp;
+	struct g_consumer *zcp;
+	struct g_geom *gp;
+	int error;
+
+	g_topology_lock();
+	pp = cp->provider;
+	while (pp != NULL && strcmp(pp->geom->class->name, "DISK") != 0) {
+		struct g_consumer *lcp = LIST_FIRST(&pp->geom->consumer);
+
+		if (lcp == NULL || LIST_NEXT(lcp, consumer) != NULL)
+			pp = NULL;
+		else
+			pp = lcp->provider;
+	}
+	if (pp == NULL || (pp->flags & G_PF_ORPHAN)) {
+		g_topology_unlock();
+		return (VDEV_ZONED_NONE);
+	}
+	gp = g_new_geomf(&zfs_vdev_class, "zfs::vdev::zoned");
+	zcp = g_new_consumer(gp);
+	error = g_attach(zcp, pp);
+	if (error == 0) {
+		error = g_access(zcp, 1, 0, 0);
+		if (error != 0)
+			g_detach(zcp);
+	}
+	if (error != 0) {
+		g_destroy_consumer(zcp);
+		g_destroy_geom(gp);
+		g_topology_unlock();
+		return (VDEV_ZONED_NONE);
+	}
+	g_topology_unlock();
+
+	memset(&zone_args, 0, sizeof (zone_args));
+	zone_args.zone_cmd = DISK_ZONE_GET_PARAMS;
+	error = g_io_zonecmd(&zone_args, zcp);
+
+	g_topology_lock();
+	g_access(zcp, -1, 0, 0);
+	g_detach(zcp);
+	g_destroy_consumer(zcp);
+	g_destroy_geom(gp);
+	g_topology_unlock();
+
+	if (error != 0)
+		return (VDEV_ZONED_NONE);
+	switch (zone_args.zone_params.disk_params.zone_mode) {
+	case DISK_ZONE_MODE_HOST_AWARE:
+		return (VDEV_ZONED_HOST_AWARE);
+	case DISK_ZONE_MODE_DRIVE_MANAGED:
+		return (VDEV_ZONED_DRIVE_MANAGED);
+	case DISK_ZONE_MODE_HOST_MANAGED:
+		return (VDEV_ZONED_HOST_MANAGED);
+	default:
+		return (VDEV_ZONED_NONE);
+	}
+}
+
 static int
 vdev_geom_open(vdev_t *vd, uint64_t *psize, uint64_t *max_psize,
     uint64_t *logical_ashift, uint64_t *physical_ashift, cred_t *cr)
@@ -960,6 +1033,8 @@ skip_open:
 		vd->vdev_nonrot = B_TRUE;
 	else
 		vd->vdev_nonrot = B_FALSE;
+
+	vd->vdev_zoned = vdev_geom_zoned(cp);
 
 	/* Is backed by a block device. */
 	vd->vdev_is_blkdev = B_TRUE;
