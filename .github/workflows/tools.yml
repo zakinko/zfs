@@ -1,0 +1,131 @@
+name: tools
+# The tools that read and write ACLs on the server itself, against ZFS with
+# acltype=nfsv4 on the runner's own kernel: Samba's vfs_nfs4acl_xattr of
+# zakinko/samba, cp and ls of coreutils with zakinko/gnulib, each beside
+# the distribution's, and the unit tests of zakinko/libarchive and of
+# Samba's nfs4_acls.  Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      samba:
+        default: nfs4-extended-who
+      gnulib:
+        default: nfs4-xdacl
+      libarchive:
+        default: nfs4-extended-who
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    # The first run: no measurement yet.  To be set to twice what it takes.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) nfs4-acl-tools attr rsync zstd libtool-bin \
+            libgnutls28-dev libacl1-dev pkg-config bison flex rpcsvc-proto libpopt-dev \
+            cmake ninja-build libarchive-tools samba smbclient samba-vfs-modules
+          sudo systemctl stop smbd nmbd samba-ad-dc 2>/dev/null || true
+          dpkg-query -W samba libarchive-tools coreutils tar rsync
+          chmod a+rx $HOME
+      - name: The branches of the other trees
+        id: src
+        run: |
+          mkdir -p $RUNNER_TEMP/out ext
+          for r in samba:${{ inputs.samba }} gnulib:${{ inputs.gnulib }} libarchive:${{ inputs.libarchive }}; do
+            n=${r%%:*}
+            if [ $n = gnulib ]; then
+              git clone -q --filter=blob:none --depth 2 -b ${r#*:} https://github.com/zakinko/$n ext/$n
+            else
+              git clone -q --depth 1 -b ${r#*:} https://github.com/zakinko/$n ext/$n
+            fi
+            echo "$n $(git -C ext/$n log -1 --format='%H %s')" | tee -a $RUNNER_TEMP/out/commits.txt
+          done
+          git log -1 --format='zfs %H %s' | tee -a $RUNNER_TEMP/out/commits.txt
+          echo "skey=lx-samba-$(git -C ext/samba rev-parse HEAD)-1" >> "$GITHUB_OUTPUT"
+      - name: libarchive, the text form of the new who
+        run: |
+          cmake -S ext/libarchive -B .la -G Ninja -DENABLE_TEST=ON -DENABLE_OPENSSL=OFF > /dev/null
+          ninja -C .la libarchive_test > /dev/null
+          .la/libarchive/test/libarchive_test -r ext/libarchive/libarchive/test \
+            test_acl_text_nfs4_extended_who test_acl_from_text test_acl_to_text test_acl_pax_nfs4 test_acl_nfs4 \
+            2>&1 | tee $RUNNER_TEMP/out/libarchive-test.log | tail -8
+          grep -q '^5 tests passed, no failures' $RUNNER_TEMP/out/libarchive-test.log
+      - name: coreutils with the gnulib branch
+        run: |
+          v=$(curl -s https://ftp.gnu.org/gnu/coreutils/ | grep -o 'coreutils-[0-9.]*\.tar\.xz' | sort -uV | tail -1)
+          echo "$v" | tee -a $RUNNER_TEMP/out/commits.txt
+          curl -s -O https://ftp.gnu.org/gnu/coreutils/$v
+          tar -xf $v; d=${v%.tar.xz}
+          git -C ext/gnulib format-patch -1 --stdout -- lib > gl.patch
+          (cd $d && patch -p1 < ../gl.patch)
+          (cd $d && ./configure -q --disable-nls > /dev/null && make -s -j$(nproc) src/cp src/ls > /dev/null 2>&1)
+          mkdir -p .cu && cp $d/src/cp $d/src/ls .cu/ && .cu/cp --version | head -1
+      - uses: actions/cache/restore@v4
+        id: samba
+        with:
+          path: /opt/sorr
+          key: ${{ steps.src.outputs.skey }}
+      - name: Samba of the branch, and its nfs4_acls unit test
+        if: steps.samba.outputs.cache-hit != 'true'
+        timeout-minutes: 80
+        run: |
+          cd ext/samba
+          date
+          ./configure --prefix=/opt/sorr --enable-selftest --with-shared-modules=vfs_nfs4acl_xattr \
+            --without-ad-dc --without-ldap --without-ads --without-json --without-libarchive \
+            --without-pam --without-systemd --without-gpgme --disable-cups --disable-iprint \
+            --without-lttng --without-libunwind > $RUNNER_TEMP/out/samba-configure.log 2>&1 ||
+            { tail -40 $RUNNER_TEMP/out/samba-configure.log; exit 1; }
+          make -j$(nproc) > $RUNNER_TEMP/out/samba-build.log 2>&1 ||
+            { grep -n 'error' $RUNNER_TEMP/out/samba-build.log | head -30; tail -30 $RUNNER_TEMP/out/samba-build.log; exit 1; }
+          date
+          printf '[global]\n' > $RUNNER_TEMP/t.conf
+          bin/test_nfs4_acls $RUNNER_TEMP/t.conf 2>&1 | tee $RUNNER_TEMP/out/test_nfs4_acls.log | tail -30
+          ! grep -q -E '^(failure|error):' $RUNNER_TEMP/out/test_nfs4_acls.log
+          sudo make install > $RUNNER_TEMP/out/samba-install.log 2>&1 || { tail -20 $RUNNER_TEMP/out/samba-install.log; exit 1; }
+          sudo cp $RUNNER_TEMP/out/test_nfs4_acls.log /opt/sorr/
+          ls /opt/sorr/lib/vfs | grep nfs4
+      - uses: actions/cache/save@v4
+        if: steps.samba.outputs.cache-hit != 'true'
+        with:
+          path: /opt/sorr
+          key: ${{ steps.src.outputs.skey }}
+      - name: ZFS
+        run: |
+          ./autogen.sh > /dev/null
+          ./configure --enable-debug --with-config=all > configure.log
+          make -s -j$(nproc)
+          sudo ./scripts/zfs.sh
+      - name: nfs4-acl-tools with --xdacl
+        run: |
+          git clone -q -b xdacl-v2 https://github.com/zakinko/nfs4-acl-tools .acltools
+          (cd .acltools && autoreconf -fi >/dev/null 2>&1 &&
+            ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null &&
+            make -s >/dev/null && mkdir -p $GITHUB_WORKSPACE/.xdtools/bin &&
+            for t in nfs4_getfacl nfs4_setfacl; do
+              libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+            done)
+      - name: The tools
+        run: |
+          cp /opt/sorr/test_nfs4_acls.log $RUNNER_TEMP/out/ 2>/dev/null || true
+          sudo env PATH="$PWD:$PATH" sh .github/ci/tools-zfs.sh /var/tmp/zt /opt/sorr $PWD/.cu 2>&1 |
+            tee $RUNNER_TEMP/out/tools.log
+          grep -q '^unexpected: 0$' $RUNNER_TEMP/out/tools.log
+      - name: Logs
+        if: always()
+        run: |
+          sudo dmesg | tail -40 > $RUNNER_TEMP/out/dmesg.txt
+          sudo sh -c "cp /run/orw/samba/log/log.* $RUNNER_TEMP/out/ 2>/dev/null; chmod a+r $RUNNER_TEMP/out/*" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tools
+          path: ${{ runner.temp }}/out
