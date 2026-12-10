@@ -480,6 +480,7 @@ typedef enum {
 	VDEV_PROP_ANYRAID_NUM_TILES,
 	VDEV_PROP_ANYRAID_TILE_SIZE,
 	VDEV_PROP_ZONED,
+	VDEV_PROP_SMR,
 	VDEV_NUM_PROPS
 } vdev_prop_t;
 
@@ -501,6 +502,17 @@ typedef enum {
 	VDEV_ZONED_DRIVE_MANAGED,
 	VDEV_ZONED_HOST_MANAGED,
 } vdev_zoned_t;
+
+/*
+ * The smr vdev property marks a leaf as a drive-managed SMR disk for the
+ * disks that do not say so themselves.  VDEV_SMR_AUTO follows the zoned
+ * model the disk reports.
+ */
+typedef enum {
+	VDEV_SMR_AUTO,
+	VDEV_SMR_ON,
+	VDEV_SMR_OFF
+} vdev_smr_t;
 
 /*
  * Different scheduling behaviors for vdev scheduler property.

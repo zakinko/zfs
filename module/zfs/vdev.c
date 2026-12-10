@@ -586,23 +586,47 @@ vdev_count_leaves(spa_t *spa)
 }
 
 /*
- * An interior vdev carries the largest zoned model among its children.
- * Children come and go with attach, detach, replace and removal without
- * the tree being reopened, so recompute it up to the root each time.
+ * A leaf is treated as a drive-managed SMR disk when it says so, or when
+ * the smr property says so for a disk that does not.
+ */
+static boolean_t
+vdev_leaf_drive_managed(vdev_t *vd)
+{
+	ASSERT(vd->vdev_ops->vdev_op_leaf);
+
+	if (vd->vdev_smr == VDEV_SMR_ON)
+		return (B_TRUE);
+	return (vd->vdev_smr == VDEV_SMR_AUTO &&
+	    vd->vdev_zoned == VDEV_ZONED_DRIVE_MANAGED);
+}
+
+/*
+ * An interior vdev carries the largest zoned model among its children,
+ * and is drive-managed if any child is.  Children come and go with
+ * attach, detach, replace and removal, and the smr property changes,
+ * without the tree being reopened, so recompute up to the root each time.
  */
 static void
 vdev_zoned_update(vdev_t *vd)
 {
+	if (vd != NULL && vd->vdev_ops->vdev_op_leaf) {
+		vd->vdev_drive_managed = vdev_leaf_drive_managed(vd);
+		vd = vd->vdev_parent;
+	}
 	for (; vd != NULL; vd = vd->vdev_parent) {
 		vdev_zoned_t zoned = VDEV_ZONED_NONE;
+		boolean_t dm = B_FALSE;
 
 		for (uint64_t c = 0; c < vd->vdev_children; c++) {
 			vdev_t *cvd = vd->vdev_child[c];
 
-			if (cvd != NULL)
+			if (cvd != NULL) {
 				zoned = MAX(zoned, cvd->vdev_zoned);
+				dm |= cvd->vdev_drive_managed;
+			}
 		}
 		vd->vdev_zoned = zoned;
+		vd->vdev_drive_managed = dm;
 	}
 }
 
@@ -811,6 +835,7 @@ vdev_alloc_common(spa_t *spa, uint_t id, uint64_t guid, vdev_ops_t *ops)
 	vd->vdev_slow_io_t = vdev_prop_default_numeric(VDEV_PROP_SLOW_IO_T);
 
 	vd->vdev_scheduler = vdev_prop_default_numeric(VDEV_PROP_SCHEDULER);
+	vd->vdev_smr = vdev_prop_default_numeric(VDEV_PROP_SMR);
 
 	list_link_init(&vd->vdev_config_dirty_node);
 	list_link_init(&vd->vdev_state_dirty_node);
@@ -1506,6 +1531,7 @@ vdev_add_parent(vdev_t *cvd, vdev_ops_t *ops)
 	mvd->vdev_crtxg = cvd->vdev_crtxg;
 	mvd->vdev_nonrot = cvd->vdev_nonrot;
 	mvd->vdev_zoned = cvd->vdev_zoned;
+	mvd->vdev_drive_managed = cvd->vdev_drive_managed;
 	mvd->vdev_has_trim = cvd->vdev_has_trim;
 
 	vdev_remove_child(pvd, cvd);
@@ -2114,6 +2140,7 @@ vdev_open_children_impl(vdev_t *vd, cred_t *cred,
 	    children, children, TASKQ_PREPOPULATE);
 	vd->vdev_nonrot = B_TRUE;
 	vd->vdev_zoned = VDEV_ZONED_NONE;
+	vd->vdev_drive_managed = B_FALSE;
 
 	for (int c = 0; c < children; c++) {
 		vdev_t *cvd = vd->vdev_child[c];
@@ -2144,6 +2171,7 @@ vdev_open_children_impl(vdev_t *vd, cred_t *cred,
 			continue;
 		vd->vdev_nonrot &= cvd->vdev_nonrot;
 		vd->vdev_zoned = MAX(vd->vdev_zoned, cvd->vdev_zoned);
+		vd->vdev_drive_managed |= cvd->vdev_drive_managed;
 		vd->vdev_has_trim |= cvd->vdev_has_trim;
 	}
 
@@ -2285,6 +2313,8 @@ vdev_open(vdev_t *vd, cred_t *cred)
 
 	error = vd->vdev_ops->vdev_op_open(vd, &osize, &max_osize,
 	    &logical_ashift, &physical_ashift, cred);
+	if (vd->vdev_ops->vdev_op_leaf)
+		vd->vdev_drive_managed = vdev_leaf_drive_managed(vd);
 
 	/* Keep the device in removed state if unplugged */
 	if (error == ENOENT && vd->vdev_removed) {
@@ -4189,6 +4219,13 @@ vdev_load(vdev_t *vd)
 		if (error && error != ENOENT)
 			vdev_dbgmsg(vd, "vdev_load: zap_lookup(zap=%llu) "
 			    "failed [error=%d]", (u_longlong_t)zapobj, error);
+
+		error = vdev_prop_get_int(vd, VDEV_PROP_SMR, &vd->vdev_smr);
+		if (error && error != ENOENT)
+			vdev_dbgmsg(vd, "vdev_load: zap_lookup(zap=%llu) "
+			    "failed [error=%d]", (u_longlong_t)zapobj, error);
+		if (vd->vdev_ops->vdev_op_leaf)
+			vdev_zoned_update(vd);
 	}
 
 	/*
@@ -6680,6 +6717,19 @@ vdev_prop_set(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 			}
 			vd->vdev_scheduler = intval;
 			break;
+		case VDEV_PROP_SMR:
+			if (!vd->vdev_ops->vdev_op_leaf) {
+				error = ENOTSUP;
+				break;
+			}
+			if (nvpair_value_uint64(elem, &intval) != 0 ||
+			    intval > VDEV_SMR_OFF) {
+				error = EINVAL;
+				break;
+			}
+			vd->vdev_smr = intval;
+			vdev_zoned_update(vd);
+			break;
 		case VDEV_PROP_ALLOC_BIAS:
 			if (nvpair_value_uint64(elem, &intval) != 0) {
 				error = EINVAL;
@@ -7222,6 +7272,7 @@ vdev_prop_get(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 			case VDEV_PROP_SLOW_IO_N:
 			case VDEV_PROP_SLOW_IO_T:
 			case VDEV_PROP_SCHEDULER:
+			case VDEV_PROP_SMR:
 				err = vdev_prop_get_int(vd, prop, &intval);
 				if (err && err != ENOENT)
 					break;

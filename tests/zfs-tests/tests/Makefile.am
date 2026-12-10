@@ -401,6 +401,7 @@ nobase_dist_datadir_zfs_tests_tests_DATA += \
 	functional/send_xdr_encoding/send_xdr_encoding.kshlib \
 	functional/slog/slog.cfg \
 	functional/slog/slog.kshlib \
+	functional/smr/smr.kshlib \
 	functional/snapdir/snapdir.cfg \
 	functional/snapdir/snapdir.kshlib \
 	functional/snapshot/snapshot.cfg \
@@ -2467,6 +2468,9 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/slog/slog_replay_volume.ksh \
 	functional/slog/slog_replay_volume_split_boundary.ksh \
 	functional/slog/slog_replay_volume_split_write.ksh \
+	functional/smr/cleanup.ksh \
+	functional/smr/setup.ksh \
+	functional/smr/smr_prop.ksh \
 	functional/snapdir/cleanup.ksh \
 	functional/snapdir/setup.ksh \
 	functional/snapdir/snapdir_admin_create_destroy.ksh \

@@ -239,6 +239,7 @@ struct vdev {
 	boolean_t	vdev_reopening;	/* reopen in progress?		*/
 	boolean_t	vdev_nonrot;	/* true if solid state		*/
 	vdev_zoned_t	vdev_zoned;	/* zoned model of the device	*/
+	boolean_t	vdev_drive_managed; /* DM-SMR, by zoned or smr	*/
 	int		vdev_load_error; /* error on last load		*/
 	int		vdev_open_error; /* error on last open		*/
 	int		vdev_validate_error; /* error on last validate	*/
@@ -467,6 +468,7 @@ struct vdev {
 	uint64_t	vdev_slow_io_n;
 	uint64_t	vdev_slow_io_t;
 	uint64_t	vdev_scheduler; /* control how I/Os are submitted */
+	uint64_t	vdev_smr;	/* smr property, vdev_smr_t */
 };
 
 #define	VDEV_PAD_SIZE		(8 << 10)

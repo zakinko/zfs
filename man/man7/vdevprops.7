@@ -242,6 +242,20 @@ If this device should perform new allocations, used to disable a device
 when it is scheduled for later removal.
 See
 .Xr zpool-remove 8 .
+.It Sy smr Ns = Ns Sy auto Ns | Ns Sy on Ns | Ns Sy off
+Whether ZFS treats the device as a drive-managed SMR disk.
+This property can be set on leaf vdevs.
+.Bl -tag -compact -width "auto"
+.It Ar auto
+When its
+.Sy zoned
+property is
+.Sy drive-managed .
+.It Ar on
+Always, for a drive-managed SMR disk that does not report itself.
+.It Ar off
+Never.
+.El
 .It Sy alloc_bias Ns = Ns Sy none Ns | Ns Sy log Ns | Ns Sy special Ns | Ns Sy dedup
 Controls the allocation class for a top-level vdev.
 Changes take effect after an export and import of the pool.

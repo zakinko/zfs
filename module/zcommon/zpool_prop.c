@@ -392,6 +392,13 @@ vdev_prop_init(void)
 		{ NULL }
 	};
 
+	static const zprop_index_t vdev_smr_table[] = {
+		{ "auto",	VDEV_SMR_AUTO },
+		{ "on",		VDEV_SMR_ON },
+		{ "off",	VDEV_SMR_OFF },
+		{ NULL }
+	};
+
 	static const zprop_index_t vdev_alloc_bias_table[] = {
 		{ "none",	VDEV_BIAS_NONE },
 		{ "log",	VDEV_BIAS_LOG },
@@ -588,6 +595,9 @@ vdev_prop_init(void)
 	    PROP_READONLY, ZFS_TYPE_VDEV,
 	    "none | host-aware | drive-managed | host-managed", "ZONED",
 	    vdev_zoned_table, sfeatures);
+	zprop_register_index(VDEV_PROP_SMR, "smr", VDEV_SMR_AUTO,
+	    PROP_DEFAULT, ZFS_TYPE_VDEV, "auto | on | off", "SMR",
+	    vdev_smr_table, sfeatures);
 
 	/* hidden properties */
 	zprop_register_hidden(VDEV_PROP_NAME, "name", PROP_TYPE_STRING,

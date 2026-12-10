@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: CDDL-1.0
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# https://opensource.org/license/CDDL-1.0.
+#
+
+#
+# The resilver_type of the last resilver_start event of a pool:
+# "healing" or "sequential".
+#
+function smr_resilver_type # pool
+{
+	zpool events -vH $1 | awk '
+	    /class = "sysevent.fs.zfs.resilver_start"/ { s = 1; next }
+	    /^$/ { s = 0 }
+	    s && /resilver_type = / { gsub(/"/, "", $3); t = $3 }
+	    END { print t }'
+}
+
+function smr_dbgmsg
+{
+	if is_linux; then
+		cat /proc/spl/kstat/zfs/dbgmsg
+	else
+		sysctl -n kstat.zfs.misc.dbgmsg
+	fi
+}
+
+function smr_dbgmsg_clear
+{
+	if is_linux; then
+		echo 0 > /proc/spl/kstat/zfs/dbgmsg
+	else
+		sysctl kstat.zfs.misc.dbgmsg=0 >/dev/null
+	fi
+}
