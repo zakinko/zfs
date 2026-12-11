@@ -9,14 +9,16 @@ on:
 # with NFSACL, its ports 111, 2049 and 4046 mapped on the runner.  Clients:
 # the runner's Linux (with NFSACL and with noacl), a FreeBSD 15.1 and a
 # NetBSD 11.0 VM at their gateway, and Windows Server 2022 (Client for NFS)
-# at the docker bridge.  The time limit is twice the first run's.
+# at the docker bridge.  Here only the runner's Linux client and v3excl.py,
+# which sends an EXCLUSIVE create and the SETATTR after it by hand.
+# The time limit is twice the first run's.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   xdacl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       LINUX_REF: acl-ownerrights-73e
     steps:
@@ -78,8 +80,6 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
           mkdir -p $RUNNER_TEMP/out $RUNNER_TEMP/flags
-      - name: Windows, booting while the clients run
-        run: sh .github/ci/v3/win-host.sh START 172.17.0.1 /run/zv3/tank/s
       - name: The server
         run: |
           cd $HOME/linux
@@ -87,7 +87,7 @@ jobs:
           for p in 111 2049 4046; do f="$f,hostfwd=tcp::$p-:$p,hostfwd=udp::$p-:$p"; done
           nohup vng --run . --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP/flags \
             --qemu-opts="-netdev user,id=nfs$f -device virtio-net-pci,netdev=nfs" \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/v3/v3-serve.sh /run/zv3 $GITHUB_WORKSPACE $RUNNER_TEMP/flags lxa lxn fb nb win" \
+            --exec "sh $GITHUB_WORKSPACE/.github/ci/v3/v3-serve.sh /run/zv3 $GITHUB_WORKSPACE $RUNNER_TEMP/flags lxa lxn raw" \
             > $RUNNER_TEMP/out/serve.log 2>&1 < /dev/null &
           for i in $(seq 90); do
             [ -e $RUNNER_TEMP/flags/ready ] && break
@@ -110,50 +110,13 @@ jobs:
             { sudo mount -v -t nfs -o $o 127.0.0.1:/run/zv3/tank/s /mnt/v3 && grep /mnt/v3 /proc/mounts &&
               sudo sh .github/ci/v3/t-v3.sh /mnt/v3 $a nfsacl; sudo umount /mnt/v3; } 2>&1 | tee $RUNNER_TEMP/out/v3-linux-$a.txt
           done
-      - uses: vmactions/freebsd-vm@v1
-        continue-on-error: true
-        with:
-          release: '15.1'
-          mem: 2048
-          cpu: 2
-          sync: 'no'
-          copyback: false
-          run: uname -a
-      - name: The FreeBSD client
-        continue-on-error: true
-        timeout-minutes: 15
+      - name: The SETATTR after an EXCLUSIVE create, by hand
+        timeout-minutes: 10
         run: |
-          scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-fb.sh freebsd:/var/tmp/
-          ssh freebsd 'sh /var/tmp/users-fb.sh; mkdir -p /mnt/v3 && mount -t nfs -o nfsv3,tcp 192.168.122.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 fb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-freebsd.txt
-      - uses: vmactions/netbsd-vm@v1
-        continue-on-error: true
-        with:
-          release: '11.0'
-          mem: 1024
-          sync: 'no'
-          copyback: false
-          run: uname -a
-      - name: The NetBSD client
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-nb.sh netbsd:/var/tmp/
-          ssh netbsd 'sh /var/tmp/users-nb.sh; mkdir -p /mnt/v3 && mount_nfs -3 -T 192.168.122.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 nb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-netbsd.txt
-      - name: Windows
-        continue-on-error: true
-        timeout-minutes: 60
-        run: |
-          # Whether Windows asks the server (ACCESS) or decides by the mode.
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q tshark >/dev/null 2>&1
-          sudo nohup timeout 3000 tcpdump -i any -nn -s 512 -w $RUNNER_TEMP/out/win-v3.pcap 'host 172.17.0.2 and port 2049' >/dev/null 2>&1 &
-          : > $HOME/win/shared/go.txt
-          sh .github/ci/v3/win-host.sh WAIT x x $RUNNER_TEMP/out || true
-          sleep 2; sudo pkill -INT -x tcpdump || true; sleep 2
-          sudo tshark -r $RUNNER_TEMP/out/win-v3.pcap -d tcp.port==2049,rpc -Y 'nfs' -T fields \
-            -e frame.number -e rpc.msgtyp -e rpc.auth.uid -e rpc.auth.gid -e nfs.procedure_v3 -e nfs.name -e nfs.access_check -e nfs.access_granted -e nfs.status \
-            > $RUNNER_TEMP/out/win-v3-nfs.txt 2>&1 || true
-          awk '{print $5}' $RUNNER_TEMP/out/win-v3-nfs.txt | sort | uniq -c
-          tail -c 30000 $RUNNER_TEMP/out/win-v3.log || true
+          F=$RUNNER_TEMP/flags
+          sudo python3 .github/ci/v3/v3excl.py 127.0.0.1 /run/zv3/tank/s v3or-raw v3st-raw \
+              --restart "rm -f $F/restarted; : > $F/restart; for i in \$(seq 60); do [ -e $F/restarted ] && exit 0; sleep 1; done; exit 1" \
+              2>&1 | tee $RUNNER_TEMP/out/v3excl.txt
       - name: What the server holds
         if: always()
         run: |

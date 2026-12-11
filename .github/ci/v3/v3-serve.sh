@@ -5,7 +5,8 @@
 #   v3-serve.sh DIR BUILD FLAGS LABEL...
 #
 # rpcbind, nfsd and mountd (port 4046) are what QEMU maps to the runner.
-# Touches FLAGS/ready when the export is up, waits for FLAGS/done, then
+# Touches FLAGS/ready when the export is up, restarts nfsd on FLAGS/restart,
+# waits for FLAGS/done, then
 # prints every file of the areas as the server has it.
 set -u
 B=$1; Z=$2; FLAGS=$3; shift 3
@@ -61,9 +62,19 @@ exportfs -v
 echo "export $T/s"
 echo "$T/s" > $FLAGS/export
 : > $FLAGS/ready
+# FLAGS/restart: stop nfsd and start it again (v3excl.py), as the server
+# that forgets what it was told on a restart.
 i=0
-while [ ! -e $FLAGS/done ] && [ $i -lt 720 ]; do sleep 5; i=$((i + 1)); done
-echo "waited $((i * 5))s"
+while [ ! -e $FLAGS/done ] && [ $i -lt 3600 ]; do
+	if [ -e $FLAGS/restart ]; then
+		rm -f $FLAGS/restart
+		rpc.nfsd 0; sleep 1; rpc.nfsd 8; sleep 3
+		echo "nfsd restarted: $(cat /proc/fs/nfsd/threads)"
+		: > $FLAGS/restarted
+	fi
+	sleep 1; i=$((i + 1))
+done
+echo "waited ${i}s"
 echo "##### as the server has it"
 sh .github/ci/v3/sdump.sh $T/s "$XG"
 echo "PASS: served"
