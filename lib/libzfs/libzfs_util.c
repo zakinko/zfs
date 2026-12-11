@@ -776,6 +776,11 @@ zpool_standard_error_fmt(libzfs_handle_t *hdl, int error, const char *fmt, ...)
 		    "this raidz vdev is too wide to be expanded");
 		zfs_verror(hdl, EZFS_BADTARGET, fmt, ap);
 		break;
+	case ZFS_ERR_VDEV_SHRINK_NO_ROOM:
+		zfs_error_aux(hdl, "the blocks past the limit do not fit in "
+		    "the free space before it");
+		zfs_verror(hdl, EZFS_NOSPC, fmt, ap);
+		break;
 	case ZFS_ERR_TOO_MANY_SITOUTS:
 		zfs_error_aux(hdl, "too many disks "
 		    "already sitting out");

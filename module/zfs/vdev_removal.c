@@ -173,6 +173,7 @@ static __attribute__((noreturn)) void spa_vdev_remove_thread(void *arg);
 static int spa_vdev_remove_cancel_impl(spa_t *spa);
 static void vdev_shrink_complete(spa_t *spa);
 static void vdev_mapping_sync(void *arg, dmu_tx_t *tx);
+static uint64_t vdev_shrink_raidz_unit(vdev_t *vd);
 
 static void
 spa_sync_removing_state(spa_t *spa, dmu_tx_t *tx)
@@ -546,6 +547,151 @@ vdev_shrink_check(vdev_t *vd)
 }
 
 /*
+ * Read the allocated space of the metaslabs of a vdev from index "first"
+ * on into "allocd".  The caller keeps them from being given up.
+ */
+static void
+vdev_shrink_read_allocd(vdev_t *vd, uint64_t first, zfs_range_tree_t *allocd)
+{
+	zfs_range_tree_t *segs = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "shrink_room:segs"));
+
+	for (uint64_t m = first; m < vd->vdev_ms_count; m++) {
+		metaslab_t *msp = vd->vdev_ms[m];
+
+		mutex_enter(&msp->ms_sync_lock);
+		if (msp->ms_sm != NULL)
+			VERIFY0(space_map_load(msp->ms_sm, segs, SM_ALLOC));
+		mutex_enter(&msp->ms_lock);
+		zfs_range_tree_walk(msp->ms_unflushed_allocs,
+		    zfs_range_tree_add, segs);
+		zfs_range_tree_walk(msp->ms_unflushed_frees,
+		    zfs_range_tree_remove, segs);
+		zfs_range_tree_walk(msp->ms_freeing,
+		    zfs_range_tree_remove, segs);
+		mutex_exit(&msp->ms_lock);
+		mutex_exit(&msp->ms_sync_lock);
+		zfs_range_tree_walk(segs, zfs_range_tree_add, allocd);
+		zfs_range_tree_vacate(segs, NULL, NULL);
+	}
+	zfs_range_tree_destroy(segs);
+}
+
+/*
+ * Before a shrink moves anything, check that the blocks past "start" fit
+ * below it, as spa_vdev_remove_top_check() checks that a vdev that is
+ * removed fits on the others.  A mirror needs the space, anywhere in its
+ * allocation class.  A raidz needs, for every extent that
+ * vdev_shrink_copy_raidz() will copy, a free range of the same length at
+ * a suitable offset on the same vdev; place them first fit, in the order
+ * and the way the copy does.  The caller holds SCL_CONFIG as a reader.
+ */
+static int
+vdev_shrink_room(vdev_t *vd, uint64_t start)
+{
+	spa_t *spa = vd->vdev_spa;
+	uint64_t first = start >> vd->vdev_ms_shift;
+	int error = 0;
+
+	zfs_range_tree_t *allocd = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "shrink_room:allocd"));
+	vdev_shrink_read_allocd(vd, first, allocd);
+	uint64_t need = zfs_range_tree_space(allocd);
+
+	if (need == 0) {
+		zfs_range_tree_destroy(allocd);
+		return (0);
+	}
+
+	if (vd->vdev_ops != &vdev_raidz_ops) {
+		metaslab_class_t *mc = vd->vdev_mg->mg_class;
+		uint64_t tail = (vd->vdev_ms_count - first) <<
+		    vd->vdev_ms_shift;
+		uint64_t avail = metaslab_class_get_space(mc) -
+		    metaslab_class_get_alloc(mc);
+
+		/* The free space past the limit does not count. */
+		avail -= MIN(avail, tail - MIN(tail, need));
+		if (need + spa_get_slop_space(spa) > avail)
+			error = SET_ERROR(ZFS_ERR_VDEV_SHRINK_NO_ROOM);
+		vdev_dbgmsg(vd, "shrink from %llu: %llu bytes to move, "
+		    "%llu free before the limit: %d", (u_longlong_t)start,
+		    (u_longlong_t)need, (u_longlong_t)avail, error);
+		zfs_range_tree_vacate(allocd, NULL, NULL);
+		zfs_range_tree_destroy(allocd);
+		return (error);
+	}
+
+	zfs_range_tree_t *rt = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "shrink_room:free"));
+	for (uint64_t m = 0; m < first; m++) {
+		metaslab_t *msp = vd->vdev_ms[m];
+
+		mutex_enter(&msp->ms_lock);
+		if (msp->ms_loaded || metaslab_load(msp) == 0) {
+			zfs_range_tree_walk(msp->ms_allocatable,
+			    zfs_range_tree_add, rt);
+		}
+		mutex_exit(&msp->ms_lock);
+	}
+
+	uint64_t row = vd->vdev_children << vd->vdev_ashift;
+	uint64_t unit = vdev_shrink_raidz_unit(vd);
+	uint64_t next = start / row * row;
+	uint64_t extents = 0, len = 0, largest = 0;
+	zfs_range_seg_t *rs;
+	while ((rs = zfs_range_tree_first(allocd)) != NULL) {
+		uint64_t s = MAX(zfs_rs_get_start(rs, allocd) / row * row,
+		    next);
+		uint64_t e = roundup(zfs_rs_get_end(rs, allocd), row);
+		while ((rs = zfs_range_tree_first(allocd)) != NULL &&
+		    zfs_rs_get_start(rs, allocd) < e) {
+			uint64_t a = zfs_rs_get_start(rs, allocd);
+			uint64_t b = zfs_rs_get_end(rs, allocd);
+			e = MAX(e, roundup(b, row));
+			zfs_range_tree_remove(allocd, a, b - a);
+		}
+		next = e;
+		len = e - s;
+		extents++;
+
+		uint64_t dst = UINT64_MAX;
+		zfs_btree_index_t where;
+		largest = 0;
+		for (rs = zfs_btree_first(&rt->rt_root, &where); rs != NULL;
+		    rs = zfs_btree_next(&rt->rt_root, &where, &where)) {
+			uint64_t a = zfs_rs_get_start(rs, rt);
+			uint64_t b = zfs_rs_get_end(rs, rt);
+			uint64_t x = a + (s % unit + unit - a % unit) % unit;
+
+			largest = MAX(largest, b - a);
+			if (x + len <= b) {
+				dst = x;
+				break;
+			}
+		}
+		if (dst == UINT64_MAX) {
+			error = SET_ERROR(ZFS_ERR_VDEV_SHRINK_NO_ROOM);
+			break;
+		}
+		zfs_range_tree_remove(rt, dst, len);
+	}
+	vdev_dbgmsg(vd, "shrink from %llu: %llu bytes to move, extent %llu "
+	    "of %llu bytes, largest free range %llu: %d",
+	    (u_longlong_t)start, (u_longlong_t)need, (u_longlong_t)extents,
+	    (u_longlong_t)len, (u_longlong_t)largest, error);
+
+	zfs_range_tree_vacate(allocd, NULL, NULL);
+	zfs_range_tree_destroy(allocd);
+	zfs_range_tree_vacate(rt, NULL, NULL);
+	zfs_range_tree_destroy(rt);
+	return (error);
+}
+
+/*
  * Start moving the blocks past a vdev's size_limit, as
  * vdev_remove_initiate_sync() starts the evacuation of a whole vdev.
  * The vdev stays concrete and keeps allocating below the limit.
@@ -661,7 +807,10 @@ spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
 
 	txg = spa_vdev_enter(spa);
 
+	uint64_t old_limit = 0;
 	vd = spa_lookup_by_guid(spa, guid, B_FALSE);
+	if (vd != NULL)
+		old_limit = vd->vdev_size_limit;
 	if (vd == NULL)
 		error = SET_ERROR(ENODEV);
 	else if (vd != vd->vdev_top || vd->vdev_mg == NULL ||
@@ -719,9 +868,27 @@ spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
 		}
 	}
 
+	/*
+	 * If the blocks past the limit will have to be moved, check first
+	 * that they fit, as spa_vdev_remove_top_check() does for a vdev
+	 * that is removed.  The namespace lock keeps the vdev in place.
+	 */
+	if (error == 0 && vdev_shrink_check(vd) == 0) {
+		spa_config_enter(spa, SCL_CONFIG, FTAG, RW_READER);
+		error = vdev_shrink_room(vd,
+		    P2ALIGN_TYPED(limit, 1ULL << vd->vdev_ms_shift, uint64_t));
+		spa_config_exit(spa, SCL_CONFIG, FTAG);
+	}
+
 	txg = spa_vdev_config_enter(spa);
 
 	vd = spa_lookup_by_guid(spa, guid, B_FALSE);
+	if (error != 0 && vd != NULL && vd->vdev_size_limit == limit) {
+		/* Nothing was moved; let the vdev allocate as before. */
+		vd->vdev_size_limit = old_limit;
+		vdev_update_size_limit_space(vd);
+		spa_update_dspace(spa);
+	}
 	if (error != 0 || vd == NULL || vd->vdev_size_limit != limit)
 		return (spa_vdev_exit(spa, NULL, txg, error));
 
@@ -2236,7 +2403,9 @@ again:
 
 	mutex_enter(&svr->svr_lock);
 	zfs_range_tree_clear(svr->svr_allocd_segs, 0, start_offset);
-	svr->svr_shrink_next = MAX(svr->svr_shrink_next, start_offset);
+	uint64_t row = vd->vdev_children << vd->vdev_ashift;
+	svr->svr_shrink_next = MAX(svr->svr_shrink_next,
+	    start_offset / row * row);
 	mutex_exit(&svr->svr_lock);
 }
 
@@ -2462,8 +2631,10 @@ spa_vdev_remove_thread(void *arg)
 		dmu_tx_commit(tx);
 
 		mutex_enter(&svr->svr_lock);
-		if (error != 0)
+		if (error != 0) {
+			svr->svr_shrink_nospace = B_TRUE;
 			svr->svr_thread_exit = B_TRUE;
+		}
 	}
 
 	/*
@@ -2655,9 +2826,15 @@ again:
 		/*
 		 * During the removal process an unrecoverable read or write
 		 * error was encountered.  The removal process must be
-		 * cancelled or this damage may become permanent.
+		 * cancelled or this damage may become permanent.  A shrink
+		 * that ran out of room before the limit is cancelled too;
+		 * nothing past the limit has been given up yet.
 		 */
-		if (zfs_removal_ignore_errors == 0 &&
+		if (svr->svr_shrink_nospace) {
+			zfs_dbgmsg("canceling shrink of vdev %llu: no room "
+			    "before the limit", (u_longlong_t)svr->svr_vdev_id);
+			(void) spa_vdev_remove_cancel_impl(spa);
+		} else if (zfs_removal_ignore_errors == 0 &&
 		    (vca.vca_read_error_bytes > 0 ||
 		    vca.vca_write_error_bytes > 0)) {
 			zfs_dbgmsg("canceling removal due to IO errors: "
@@ -2861,7 +3038,22 @@ spa_vdev_remove_cancel_sync(void *arg, dmu_tx_t *tx)
 	 * already shut down the copying thread.
 	 */
 	svr->svr_bytes_done[dmu_tx_get_txg(tx) & TXG_MASK] = 0;
+	boolean_t shrink = (svr->svr_shrink_start != 0);
 	spa_finish_removal(spa, DSS_CANCELED, tx);
+
+	if (shrink) {
+		/*
+		 * The vdev never stopped allocating, and keeps its limit:
+		 * the blocks past it stay where they are.
+		 */
+		vdev_config_dirty(vd);
+		zfs_dbgmsg("canceled shrink of vdev %llu in %llu",
+		    (u_longlong_t)vd->vdev_id,
+		    (u_longlong_t)dmu_tx_get_txg(tx));
+		spa_history_log_internal(spa, "vdev shrink canceled", tx,
+		    "%s vdev %llu", spa_name(spa), (u_longlong_t)vd->vdev_id);
+		return;
+	}
 
 	vd->vdev_removing = B_FALSE;
 

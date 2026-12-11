@@ -2629,9 +2629,11 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/vdev_size_limit/setup.ksh \
 	functional/vdev_size_limit/vdev_size_limit_busy.ksh \
 	functional/vdev_size_limit/vdev_size_limit_expand.ksh \
-	functional/vdev_size_limit/vdev_size_limit_move_condense.ksh \
 	functional/vdev_size_limit/vdev_size_limit_move_crash.ksh \
+	functional/vdev_size_limit/vdev_size_limit_move_cancel.ksh \
+	functional/vdev_size_limit/vdev_size_limit_move_condense.ksh \
 	functional/vdev_size_limit/vdev_size_limit_move_mirror.ksh \
+	functional/vdev_size_limit/vdev_size_limit_move_nospace.ksh \
 	functional/vdev_size_limit/vdev_size_limit_move_raidz.ksh \
 	functional/vdev_size_limit/vdev_size_limit_neg.ksh \
 	functional/vdev_size_limit/vdev_size_limit_raidz.ksh \

@@ -136,3 +136,12 @@ function vsl_vim_count # pool
 	zpool sync $1
 	zdb -m $1 | awk '/vim_count = / { n = $3; exit } END { print n + 0 }'
 }
+
+# Whether a move or its cancellation shows in zpool status.
+function vsl_remove_state # pool
+{
+	zpool status $1 | awk '
+	    /in progress since/ { print "in-progress"; exit }
+	    /canceled on/ { print "canceled"; exit }
+	    /completed on/ { print "completed"; exit }'
+}
