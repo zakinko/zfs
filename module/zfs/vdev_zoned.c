@@ -970,7 +970,8 @@ vdev_zoned_xlate(vdev_t *lvd, uint64_t offset)
 	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
 	uint64_t z = vdev_zoned_phys_locked(tvd, msid);
 	rw_exit(&tvd->vdev_zone_map_lock);
-	ASSERT3U(z, !=, ZONE_L2P_NONE & ~ZONE_L2P_RETIRED);
+	if (z == (ZONE_L2P_NONE & ~ZONE_L2P_RETIRED))
+		return (offset);	/* nothing lives there; reads fail */
 	return (((z - vdev_zoned_start_zones(tvd)) << shift) +
 	    (offset & ((1ULL << shift) - 1)));
 }
@@ -1067,6 +1068,26 @@ vdev_zoned_remap(vdev_t *tvd, uint64_t offset, uint64_t size,
 	return (found);
 }
 
+/* Marks a leaf child zio that still carries a DVA offset. */
+const zio_vsd_ops_t vdev_zoned_remap_vsd_ops = { NULL };
+
+/* True if offset is in a retired metaslab that has moved blocks. */
+boolean_t
+vdev_zoned_remapped(vdev_t *tvd, uint64_t offset)
+{
+	vdev_zone_remap_t key;
+
+	if (tvd->vdev_zone_shift == 0 ||
+	    avl_numnodes(&tvd->vdev_zone_remaps) == 0)
+		return (B_FALSE);
+	key.vzr_msid = offset >> tvd->vdev_ms_shift;
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	boolean_t found = (avl_find(&tvd->vdev_zone_remaps, &key, NULL) !=
+	    NULL);
+	rw_exit(&tvd->vdev_zone_map_lock);
+	return (found);
+}
+
 static void
 vdev_zoned_remap_child_done(zio_t *zio)
 {
@@ -1103,10 +1124,9 @@ vdev_zoned_remap_io(zio_t *zio)
 {
 	vdev_t *tvd = zio->io_vd;
 
-	if (zio->io_type == ZIO_TYPE_READ) {
-		if (!vdev_zoned_remap(tvd, zio->io_offset, zio->io_size,
-		    vdev_zoned_remap_read_cb, zio))
-			return (B_FALSE);
+	if (zio->io_type == ZIO_TYPE_READ &&
+	    vdev_zoned_remap(tvd, zio->io_offset, zio->io_size,
+	    vdev_zoned_remap_read_cb, zio)) {
 		zio_execute(zio);
 		return (B_TRUE);
 	}
@@ -1116,6 +1136,12 @@ vdev_zoned_remap_io(zio_t *zio)
 		zio_vdev_io_bypass(zio);
 		zio_execute(zio);
 		return (B_TRUE);
+	}
+	if (zio->io_vsd_ops == &vdev_zoned_remap_vsd_ops) {
+		/* Not moved after all: on to the leaf, at its own offset. */
+		zio->io_vsd_ops = NULL;
+		zio->io_offset = vdev_zoned_xlate(tvd, zio->io_offset) +
+		    vdev_label_start_size(tvd);
 	}
 	return (B_FALSE);
 }

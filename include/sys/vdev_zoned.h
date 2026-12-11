@@ -65,6 +65,8 @@ extern uint64_t vdev_zoned_xlate(vdev_t *lvd, uint64_t offset);
 extern boolean_t vdev_zoned_remap(vdev_t *vd, uint64_t offset,
     uint64_t size, vdev_zoned_remap_cb_t *cb, void *arg);
 extern boolean_t vdev_zoned_remap_io(zio_t *zio);
+extern boolean_t vdev_zoned_remapped(vdev_t *vd, uint64_t offset);
+extern const zio_vsd_ops_t vdev_zoned_remap_vsd_ops;
 extern void vdev_zoned_map_add(vdev_t *vd, uint64_t msid, uint64_t src,
     uint64_t len, uint64_t dvdev, uint64_t doff);
 extern void vdev_zoned_map_sync(vdev_t *vd, dmu_tx_t *tx);

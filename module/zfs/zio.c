@@ -1674,7 +1674,13 @@ zio_vdev_child_io(zio_t *pio, blkptr_t *bp, vdev_t *vd, uint64_t offset,
 		pipeline |= ZIO_STAGE_DIO_CHECKSUM_VERIFY;
 	}
 
-	if (vd->vdev_ops->vdev_op_leaf) {
+	/*
+	 * A top-level leaf keeps the DVA offset of blocks moved out of a
+	 * retired zone, for zio_vdev_io_start() to send on (vdev_zoned.c).
+	 */
+	boolean_t remapped = (vd == vd->vdev_top &&
+	    vdev_zoned_remapped(vd, offset));
+	if (vd->vdev_ops->vdev_op_leaf && !remapped) {
 		ASSERT0(vd->vdev_children);
 		offset = vdev_zoned_xlate(vd, offset) +
 		    vdev_label_start_size(vd);
@@ -1714,6 +1720,8 @@ zio_vdev_child_io(zio_t *pio, blkptr_t *bp, vdev_t *vd, uint64_t offset,
 	    done, private, type, priority, flags, vd, offset, &pio->io_bookmark,
 	    ZIO_STAGE_VDEV_IO_START >> 1, pipeline);
 	ASSERT3U(zio->io_child_type, ==, ZIO_CHILD_VDEV);
+	if (remapped)
+		zio->io_vsd_ops = &vdev_zoned_remap_vsd_ops;
 
 	if (pio->io_child_batch != NULL) {
 		/*
@@ -5196,6 +5204,8 @@ zio_vdev_io_start(zio_t *zio)
 
 	/* Blocks moved out of a retired zone (vdev_zoned.c). */
 	if (vd == vd->vdev_top && avl_numnodes(&vd->vdev_zone_remaps) != 0 &&
+	    (!vd->vdev_ops->vdev_op_leaf ||
+	    zio->io_vsd_ops == &vdev_zoned_remap_vsd_ops) &&
 	    vdev_zoned_remap_io(zio))
 		return (NULL);
 
