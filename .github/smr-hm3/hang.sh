@@ -11,6 +11,13 @@ for p in $(pgrep -f '/zpool |/zfs |/zdb ') $(pgrep -x txg_sync) $(pgrep -x vdev_
 		echo "== $p $(cat $t/comm) $(cat $t/stat | cut -d' ' -f3)"; cat $t/stack
 	done
 done
+echo "##### every task with a zfs/spl frame that is not idle"
+for t in /proc/[0-9]*/task/[0-9]*; do
+	st=$(cat $t/stack 2>/dev/null)
+	echo "$st" | grep -q "\[zfs\]\|\[spl\]" || continue
+	echo "$st" | head -2 | grep -q "taskq_thread\|cv_wait_idle\|txg_thread_wait\|mmp_thread\|zthr_procedure\|spa_thread\|arc_" && continue
+	echo "== $t $(cat $t/comm)"; echo "$st" | head -14
+done
 cat /proc/spl/taskq 2>/dev/null | head -40
 echo "##### dbgmsg"
 grep -v "^timestamp" /proc/spl/kstat/zfs/dbgmsg | tail -150
