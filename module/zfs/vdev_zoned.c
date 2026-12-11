@@ -1160,7 +1160,7 @@ vdev_zoned_map_sync(vdev_t *tvd, dmu_tx_t *tx)
 		    VDEV_TOP_ZAP_ZONED_MAP, sizeof (obj), 1, &obj, tx));
 	}
 	VERIFY0(dmu_free_range(mos, obj, 0, DMU_OBJECT_END, tx));
-	dmu_write(mos, obj, 0, words * sizeof (uint64_t), buf, tx);
+	dmu_write(mos, obj, 0, words * sizeof (uint64_t), buf, tx, 0);
 	vmem_free(buf, words * sizeof (uint64_t));
 }
 
