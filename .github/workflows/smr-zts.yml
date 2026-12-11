@@ -1,7 +1,7 @@
 name: smr-zts
 on:
   push:
-    branches: [smr-dm-v2, smr-dm-v3, smr-dm-v3-wip]
+    branches: [smr-dm-v2, smr-dm-v3, smr-dm-v4]
     paths: [.github/smr/zts]
   workflow_dispatch:
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Packages
@@ -66,7 +66,7 @@ jobs:
           sudo dmesg | tail -30
   freebsd:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
@@ -78,7 +78,7 @@ jobs:
   commits:
     # Each commit of the series builds on its own.
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
