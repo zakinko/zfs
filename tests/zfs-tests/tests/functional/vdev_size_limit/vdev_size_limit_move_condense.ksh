@@ -26,8 +26,9 @@
 # 1. Move the blocks of a used mirror as in vdev_size_limit_move_mirror,
 #    and count the entries of its mapping.
 # 2. Destroy the file system and its snapshot, and let condensing run.
-# 3. The mapping must have fewer entries, and the pool must import and
-#    scrub cleanly.
+# 3. The metadata left past the limit is remapped as its parents are
+#    rewritten, and the mapping must end up empty.  The pool must import
+#    and scrub cleanly.
 #
 
 verify_runnable "global"
@@ -61,14 +62,20 @@ log_must test "$before" -gt 0
 
 log_must zfs destroy -r $TESTPOOL/fs
 log_must wait_freeing $TESTPOOL
+
+# What is left is metadata whose parents are rewritten from time to time;
+# each rewrite remaps the block pointers into the mapping, as for a
+# removed vdev, and a condense drops the entries no longer used.
 typeset after=$before
-for ((i = 0; i < 60; i++)); do
+for ((i = 0; i < 120; i++)); do
+	log_must zfs create $TESTPOOL/churn
+	log_must zfs destroy $TESTPOOL/churn
 	after=$(vsl_vim_count $TESTPOOL)
-	(( after < before )) && break
+	(( after == 0 )) && break
 	sleep 1
 done
 log_note "mapping entries after freeing: $after (before $before)"
-log_must test "$after" -lt "$before"
+log_must test "$after" -eq 0
 
 log_must zpool export $TESTPOOL
 log_must zpool import -d $VSL_DIR $TESTPOOL
