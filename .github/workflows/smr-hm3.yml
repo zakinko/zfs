@@ -67,7 +67,11 @@ jobs:
         sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
         (sleep 600; sudo .github/smr-hm3/hang.sh) &
         T="${{ github.event.inputs.tests }}"
-        ./scripts/zfs-tests.sh -vK -d /var/tmp/zts -T ${T:-zoned_dev} || rc=$?
+        case "$T" in
+        tests/*) sel="-t $T" ;;
+        *) sel="-T ${T:-zoned_dev}" ;;
+        esac
+        ./scripts/zfs-tests.sh -vK -d /var/tmp/zts $sel || rc=$?
         sleep 2
         ./scripts/zfs-tests.sh -vK -d /var/tmp/zts \
           -t tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh || rc=$?
