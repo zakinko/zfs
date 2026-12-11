@@ -1458,6 +1458,29 @@ zfs_acl_strip_owner(zfs_acl_t *aclp)
 }
 
 /*
+ * A directory that hands its files nothing leaves an empty ACL, which
+ * acl_from_aces() refuses with EINVAL, so that stat(1) and ls -l, which
+ * ask for the ACL, fail on the file.  Say the same as one everyone@
+ * entry that allows nothing.
+ */
+static void
+zfs_acl_dirscope_none(zfs_acl_t *aclp)
+{
+	zfs_acl_node_t	*aclnode;
+	void		*acep;
+
+	aclnode = zfs_acl_node_alloc(aclp->z_version == ZFS_ACL_VERSION_INITIAL ?
+	    sizeof (ace_t) : sizeof (zfs_ace_t));
+	acep = aclnode->z_acldata;
+	zfs_set_ace(aclp, acep, 0, ALLOW, -1, ACE_EVERYONE);
+	aclnode->z_size = aclp->z_ops->ace_size(acep);
+	list_insert_tail(&aclp->z_acl, aclnode);
+	aclp->z_acl_count++;
+	aclnode->z_ace_count++;
+	aclp->z_acl_bytes += aclnode->z_size;
+}
+
+/*
  * Find the directory that decides for zp under aclscope=directory, as
  * SA_ZPL_PARENT names it.  zfs_link_create() rewrites SA_ZPL_PARENT on
  * every rename, and zfs_link() keeps all names of a file in one
@@ -1557,6 +1580,8 @@ zfs_acl_dirscope(znode_t *zp, zfs_acl_t **aclpp, boolean_t *freeit)
 		aclp = zfs_acl_inherit(zfsvfs, VREG, saclp,
 		    S_IFREG | 0777, 0, 0, &need_chmod);
 		zfs_acl_free(saclp);
+		if (aclp->z_acl_count == 0)
+			zfs_acl_dirscope_none(aclp);
 	}
 	mutex_exit(&dzp->z_acl_lock);
 	if (error != 0) {
