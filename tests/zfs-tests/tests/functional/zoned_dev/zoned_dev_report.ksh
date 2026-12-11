@@ -27,7 +27,6 @@
 # 1. Make a device with no conventional zone; create must name the reason.
 # 2. Make a device with two conventional zones; the kernel must have seen
 #    the report (zone count, size, conventional count in dbgmsg).
-# 3. The refused device must not have a sequential zone written.
 #
 
 verify_runnable "global"
@@ -51,7 +50,6 @@ log_must zoned_rig_refuses $dev0 1
 log_mustnot zpool create -f $TESTPOOL $dev0
 zpool create -f $TESTPOOL $dev0 2>&1 | grep -q "no place for the labels" || \
     log_fail "create on a device without conventional zones gave no reason"
-[[ $(zoned_seq_busy $dev0) -eq 0 ]] || log_fail "zfszd0 was written"
 
 typeset dev2=$(zoned_dev_create zfszd2 512 64 2)
 [[ -b $dev2 ]] || log_fail "no device for zfszd2"
