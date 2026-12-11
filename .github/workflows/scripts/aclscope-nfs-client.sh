@@ -78,6 +78,19 @@ for how in test cat; do
 	echo "== revoke nu2 read, measured with $how"
 	echo "revoke $how seconds: $(watch $how 1 'setfacl -x 0 /nfsp/afs/d')"
 done
+
+# Does the delay follow the client's attribute cache?  Remount with
+# other settings and time access(2) again.
+for opts in actimeo=10 actimeo=30 noac ""; do
+	sudo umount /mnt/afs
+	sudo mount -t nfs4 -o vers=4.2,port=2049,proto=tcp${opts:+,$opts} \
+	    127.0.0.1:/afs /mnt/afs
+	grep ' /mnt/afs ' /proc/mounts
+	echo "== [${opts:-default}] grant: $(watch test 0 \
+	    'setfacl -a 0 user:nu2:r:fdi:allow /nfsp/afs/d')"
+	echo "== [${opts:-default}] revoke: $(watch test 1 \
+	    'setfacl -x 0 /nfsp/afs/d')"
+done
 grep -o 'ac[a-z]*=[0-9]*' /proc/mounts | sort -u
 cat /sys/module/nfs/parameters/nfs_access_max_cachesize 2>/dev/null || true
 
