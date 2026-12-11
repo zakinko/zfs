@@ -38,6 +38,7 @@ typedef struct spa_vdev_removal {
 	boolean_t	svr_thread_exit;
 	uint64_t	svr_shrink_start; /* nonzero: shrink, not removal */
 	uint64_t	svr_shrink_next; /* end of the last raidz entry */
+	boolean_t	svr_shrink_nospace; /* raidz copy found no room */
 
 	/*
 	 * New mappings to write out each txg.
