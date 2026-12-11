@@ -486,11 +486,15 @@ typedef enum {
 
 /*
  * Zoned model a leaf device reports for itself.  The values follow the
- * ZONED field of the SCSI Block Device Characteristics VPD page (B1h) and
- * the ZONED CAPABILITIES field of ATA IDENTIFY DEVICE word 69, bits 1:0:
- * 00b not reported, 01b host aware, 10b device (drive) managed.  A host
- * managed device is a peripheral device type of its own (14h) and is
- * reported through the zoned block interface instead.
+ * ZONED field of the SCSI Block Device Characteristics VPD page (B1h),
+ * byte 8 bits 5:4, and the ZONED CAPABILITIES field of ATA IDENTIFY
+ * DEVICE word 69, bits 1:0: 00b not reported, 01b host aware, 10b device
+ * (drive) managed.  SBC-6 r02 6.6.2 table 258 makes those bits obsolete
+ * and SAT-6 r02 10.5.8 table 185 no longer translates them, so only
+ * devices made to earlier revisions report them; newer ones read as
+ * none.  A host managed device is a peripheral device type of its own
+ * (14h, SPC-7 r05 6.7.2 table 150) and is reported through the zoned
+ * block interface instead.
  *
  * Drive managed and host aware devices accept random writes and stage
  * them in a persistent cache that is later rewritten into shingled

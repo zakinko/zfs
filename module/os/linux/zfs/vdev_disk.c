@@ -294,7 +294,8 @@ vdev_blkdev_put(zfs_bdev_handle_t *bdh, spa_mode_t smode, void *holder)
  * know about it; only the SCSI disk driver does.  It keeps the Block
  * Device Characteristics VPD page (B1h) of the device, and libata builds
  * that page for SATA disks from IDENTIFY DEVICE word 69, so both reach
- * byte 8 bits 5:4 (ZONED) here.  A host managed disk has no ZONED value
+ * byte 8 bits 5:4 (ZONED) here.  Those bits are obsolete in SBC-6 r02
+ * 6.6.2 table 258; see vdev_zoned_t.  A host managed disk has no ZONED value
  * of its own; the block layer knows it as a zoned queue.  Before 6.8 the
  * block layer also took host aware disks for zoned queues, and told the
  * two apart only through bdev_zoned_model().
