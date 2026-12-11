@@ -3,8 +3,8 @@ on:
   workflow_dispatch:
 # NFSv3 on the OWNER_RIGHTS@ server (2026-12-11).  The branch keeps the
 # name of the workflow on the default branch so that it can be dispatched;
-# what it runs is only the NFSv3 measurements.  The kernel (nsrg-fmlorg/linux
-# acl-ownerrights-73e, the code of acl-ownerrights-v8 on 7.3) and this ZFS
+# what it runs is only the NFSv3 measurements.  The kernel (zakinko/linux
+# acl-ownerrights-73e-v3excl, acl-ownerrights-73e with the NFSv3 EXCLUSIVE fix) and this ZFS
 # are built as the typed workflow builds them; a VM serves tank/s over NFSv3
 # with NFSACL, its ports 111, 2049 and 4046 mapped on the runner.  Clients:
 # the runner's Linux (with NFSACL and with noacl), a FreeBSD 15.1 and a
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      LINUX_REF: acl-ownerrights-73e
+      LINUX_REF: acl-ownerrights-73e-v3excl
     steps:
       - uses: actions/checkout@v4
       - name: Packages
@@ -36,7 +36,7 @@ jobs:
           chmod a+rx $HOME
       - name: Kernel
         run: |
-          git clone -q --depth 1 -b $LINUX_REF https://github.com/nsrg-fmlorg/linux.git $HOME/linux
+          git clone -q --depth 1 -b $LINUX_REF https://github.com/zakinko/linux.git $HOME/linux
           cd $HOME/linux
           git log -1 --format='%H %s'
           vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig) \
