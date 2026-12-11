@@ -383,6 +383,7 @@ struct spa {
 	uint64_t	spa_log_flushall_txg;
 
 	zthr_t		*spa_livelist_delete_zthr; /* deleting livelists */
+	zthr_t		*spa_zoned_gc_zthr; /* sequential zone GC */
 	zthr_t		*spa_livelist_condense_zthr; /* condensing livelists */
 	uint64_t	spa_livelists_to_delete; /* set of livelists to free */
 	livelist_condense_entry_t	spa_to_condense; /* next to condense */

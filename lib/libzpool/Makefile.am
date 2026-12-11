@@ -173,6 +173,7 @@ nodist_libzpool_la_SOURCES = \
 	module/zfs/vdev_root.c \
 	module/zfs/vdev_trim.c \
 	module/zfs/vdev_zoned.c \
+	module/zfs/vdev_zoned_gc.c \
 	module/zfs/zap.c \
 	module/zfs/zap_fat.c \
 	module/zfs/zap_impl.c \
