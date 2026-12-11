@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 50
     steps:
     - uses: actions/checkout@v4
       with:
@@ -57,15 +57,19 @@ jobs:
     - name: W=1 on the changed kernel files
       run: .github/smr-hm3/w1.sh
     - name: ZTS
+      timeout-minutes: 30
       run: |
         sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
+        (sleep 1500; sudo .github/smr-hm3/hang.sh) &
         T="${{ github.event.inputs.tests }}"
-        ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T ${T:-zoned_dev} || rc=$?
+        ./scripts/zfs-tests.sh -vK -d /var/tmp/zts -T ${T:-zoned_dev} || rc=$?
         sleep 2
-        ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts \
+        ./scripts/zfs-tests.sh -vK -d /var/tmp/zts \
           -t tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh || rc=$?
-        sudo .github/smr-hm3/show-logs.sh
         exit ${rc:-0}
+    - name: Test logs
+      if: always()
+      run: sudo .github/smr-hm3/show-logs.sh
     - uses: actions/upload-artifact@v4
       if: always()
       with:
