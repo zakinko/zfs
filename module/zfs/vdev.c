@@ -4090,10 +4090,14 @@ vdev_load(vdev_t *vd)
 			    (u_longlong_t)vd->vdev_top_zap, error);
 		}
 
+		uint64_t devsize;
 		error = zap_lookup(spa->spa_meta_objset, vd->vdev_top_zap,
 		    vdev_prop_to_name(VDEV_PROP_SIZE_LIMIT),
-		    sizeof (vd->vdev_size_limit), 1, &vd->vdev_size_limit);
-		if (error == ENOENT) {
+		    sizeof (devsize), 1, &devsize);
+		if (error == 0) {
+			vd->vdev_size_limit =
+			    vdev_size_limit_from_devsize(vd, devsize);
+		} else if (error == ENOENT) {
 			vd->vdev_size_limit = 0;
 		} else if (error != 0) {
 			vdev_dbgmsg(vd,
@@ -6043,6 +6047,30 @@ vdev_is_bootable(vdev_t *vd)
 	return (B_TRUE);
 }
 
+/*
+ * The devsize_limit property is the size of the smallest device that
+ * each child of the vdev must still accept, as the device (or partition)
+ * that is handed to zpool.  Turn it into the vdev's asize the way
+ * vdev_open() and vdev_raidz_open() size a vdev from its devices: the
+ * labels at both ends are left out, and raidz counts every child.
+ * 0 stays 0, for no limit.
+ */
+uint64_t
+vdev_size_limit_from_devsize(vdev_t *vd, uint64_t devsize)
+{
+	uint64_t osize = P2ALIGN_TYPED(devsize, sizeof (vdev_label_t),
+	    uint64_t);
+
+	if (devsize == 0)
+		return (0);
+	if (osize <= VDEV_LABEL_START_SIZE + VDEV_LABEL_END_SIZE)
+		return (1);	/* less than a metaslab; refused */
+	osize -= VDEV_LABEL_START_SIZE + VDEV_LABEL_END_SIZE;
+	if (vd->vdev_ops == &vdev_raidz_ops)
+		osize *= vd->vdev_children;
+	return (osize);
+}
+
 boolean_t
 vdev_is_concrete(vdev_t *vd)
 {
@@ -6575,6 +6603,7 @@ vdev_prop_set(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 			 * spa_vdev_size_limit() takes SCL_ALL as a writer;
 			 * same locking dance as VDEV_PROP_PATH above.
 			 */
+			intval = vdev_size_limit_from_devsize(vd, intval);
 			spa_config_exit(spa, SCL_CONFIG, FTAG);
 			error = spa_vdev_size_limit(spa, vdev_guid, intval);
 			spa_config_enter(spa, SCL_CONFIG, FTAG, RW_READER);

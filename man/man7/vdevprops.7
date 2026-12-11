@@ -228,16 +228,20 @@ If this device should perform new allocations, used to disable a device
 when it is scheduled for later removal.
 See
 .Xr zpool-remove 8 .
-.It Sy size_limit Ns = Ns Ar size
-The largest size a top-level vdev may use.
-No new blocks are allocated past
-.Ar size ,
-and once the metaslabs that lie past it are empty they are given up:
-the vdev's
+.It Sy devsize_limit Ns = Ns Ar size
+The size of the smallest device that each child of a top-level vdev
+must still accept: the device, or the partition, given to
+.Nm zpool Cm replace
+or
+.Nm zpool Cm attach .
+Parity is not counted; for a raidz vdev it is the size of one child.
+No new blocks are allocated past the space that such devices would
+hold, and once the metaslabs there are empty they are given up: the
+vdev's
 .Sy size
-drops to
+drops, and a device of
 .Ar size
-and a device of that size is then enough to replace or attach to it.
+is then enough to replace or attach to it.
 If those metaslabs still hold blocks, the vdev keeps its size until they
 are freed; setting the property again then completes the change.
 The vdev does not grow past
@@ -247,11 +251,8 @@ through
 or
 .Nm zpool Cm online Fl e .
 Setting it to 0 removes the limit.
-.Ar size
-counts all the space the vdev allocates from, which for a raidz vdev
-includes parity; the
-.Sy size
-property of a raidz vdev leaves parity out, and is smaller.
+For a whole disk, which ZFS partitions itself, give the size of its
+first partition.
 Not supported on dRAID vdevs, while a vdev is being removed or a raidz
 vdev expanded, or while the pool has a checkpoint.
 .It Sy alloc_bias Ns = Ns Sy none Ns | Ns Sy log Ns | Ns Sy special Ns | Ns Sy dedup

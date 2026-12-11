@@ -18,13 +18,13 @@
 
 #
 # DESCRIPTION:
-# A raidz vdev whose size_limit has been lowered accepts smaller devices
+# A raidz vdev whose devsize_limit has been lowered accepts smaller devices
 # in replaces, and its data survives.
 #
 # STRATEGY:
 # 1. Create a raidz1 of three 2G files and write some data.
 # 2. Check that a 1.5G file cannot replace one of them.
-# 3. Set size_limit past the last metaslab in use.
+# 3. Set devsize_limit past the last metaslab in use.
 # 4. Replace every child with a 1.5G file.
 # 5. Scrub, export, import and check the data and the space maps.
 #
@@ -33,7 +33,7 @@ verify_runnable "global"
 
 log_onexit vsl_cleanup
 
-log_assert "size_limit lets a raidz take smaller devices"
+log_assert "devsize_limit lets a raidz take smaller devices"
 
 vsl_mkfiles $VSL_BIG a b c
 vsl_mkfiles $((VSL_BIG * 3 / 4)) d e f
@@ -54,7 +54,7 @@ if (( limit > 3 * VSL_BIG / 2 )); then
 fi
 
 typeset vdev=raidz1-0
-log_must zpool set size_limit=$limit $TESTPOOL $vdev
+log_must zpool set devsize_limit="$(vsl_devsize $limit 3)" $TESTPOOL $vdev
 # The size property of a raidz vdev leaves out parity, and the limit
 # does not, so count the metaslabs that are left instead.
 log_must test "$(vsl_ms_count $TESTPOOL)" = "$((limit / mss))"
@@ -71,4 +71,4 @@ log_must zpool scrub -w $TESTPOOL
 log_must check_pool_status $TESTPOOL errors "No known data errors" true
 log_must zdb -mm $TESTPOOL
 
-log_pass "size_limit lets a raidz take smaller devices"
+log_pass "devsize_limit lets a raidz take smaller devices"

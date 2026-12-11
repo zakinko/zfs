@@ -35,6 +35,17 @@ function vsl_mkfiles # size name...
 	done
 }
 
+# The devsize_limit (the size of one device, labels included) that makes
+# a top-level vdev of $2 data-bearing children (1 for a mirror or a
+# single device, the number of children for raidz) at least $1 bytes.
+function vsl_devsize # asize children
+{
+	typeset lab=262144
+	typeset child=$(( ($1 + $2 - 1) / $2 ))
+	child=$(( (child + lab - 1) / lab * lab ))
+	echo $((child + 4718592))
+}
+
 # The size of a top-level vdev, in bytes.
 function vsl_size # pool vdev
 {
