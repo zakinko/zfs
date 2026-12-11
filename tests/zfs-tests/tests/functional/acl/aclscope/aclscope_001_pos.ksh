@@ -42,12 +42,12 @@ log_must mkdir $d
 aclscope_dir $d $ZFS_ACL_STAFF1 $DIRRW $FILERW $ZFS_ACL_STAFF2 x s
 
 log_must user_run $ZFS_ACL_STAFF1 "echo hello > $f"
-before=$(getfacl -q $f)
+before=$(aclscope_getacl $f)
 log_must user_run $ZFS_ACL_STAFF1 chmod 000 $f
-log_must test "$(stat -f %Lp $f)" = "0"
+log_must test "$(aclscope_mode $f)" = "0"
 log_must user_run $ZFS_ACL_STAFF1 cat $f
 log_must user_run $ZFS_ACL_STAFF1 "echo again >> $f"
-after=$(getfacl -q $f)
+after=$(aclscope_getacl $f)
 log_must test "$before" = "$after"
 
 log_must chmod 0777 $f
