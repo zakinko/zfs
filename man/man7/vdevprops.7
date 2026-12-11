@@ -147,6 +147,13 @@ or
 .Sy host-aware
 only if it reports so; one that does not shows
 .Sy none .
+The report is the ZONED field of the Block Device Characteristics VPD page,
+which current SCSI standards mark obsolete, so a disk made to them shows
+.Sy none
+whatever it is.
+No other field of those standards names a drive-managed disk;
+.Sy smr Ns = Ns Sy on
+is the way to have such a disk treated as one.
 For an interior vdev, the largest model among its children.
 .It anyraid_tile_capacity
 Only valid for
