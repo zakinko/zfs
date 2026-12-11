@@ -5,7 +5,7 @@ set -eux
 what=$1
 out=/var/tmp/aclscope-out
 mkdir -p $out
-export ASSUME_ALWAYS_YES=YES
+export ASSUME_ALWAYS_YES=YES MAKE=gmake
 pkg install -y autoconf automake autotools gettext-runtime git gmake \
     ksh libtool pkgconf python3 sudo fio rsync bash coreutils >/dev/null
 rel=$(freebsd-version -k | sed 's/-p[0-9]*$//')
