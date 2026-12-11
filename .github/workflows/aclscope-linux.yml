@@ -89,7 +89,7 @@ jobs:
           for t in nfsv4_001 nfsv4_002 nfsv4_003 nfsv4_004 nfsv4_005 nfsv4_006 nfsv4_007 aclscope_006; do
             [ "$(res $t)" = "[PASS]" ] || { echo "$t: $(res $t), expected PASS"; exit 1; }
           done
-          for t in 001 002 003 004 005 007; do
+          for t in 001 002 003 004 005 007 008; do
             [ "$(res aclscope_$t)" = "[FAIL]" ] || { echo "aclscope_$t: $(res aclscope_$t), expected FAIL"; exit 1; }
           done
       - name: Bench
