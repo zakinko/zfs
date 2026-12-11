@@ -309,6 +309,12 @@ zgc_seg_add(void *arg, uint64_t start, uint64_t size)
 	ss->zss_n++;
 }
 
+static void
+zgc_copy_done(zio_t *zio)
+{
+	(void) zio;
+}
+
 /* Copy [off, off + len) of tvd to a new allocation; 0 or an error. */
 static int
 zgc_copy(spa_t *spa, vdev_t *tvd, uint64_t msid, uint64_t off,
@@ -336,13 +342,15 @@ zgc_copy(spa_t *spa, vdev_t *tvd, uint64_t msid, uint64_t off,
 
 	zio_t *rio = zio_root(spa, NULL, NULL, ZIO_FLAG_CANFAIL);
 	zio_nowait(zio_vdev_child_io(rio, NULL, tvd, off, abd, len,
-	    ZIO_TYPE_READ, ZIO_PRIORITY_REMOVAL, 0, NULL, NULL));
+	    ZIO_TYPE_READ, ZIO_PRIORITY_REMOVAL, ZIO_FLAG_CANFAIL,
+	    zgc_copy_done, NULL));
 	error = zio_wait(rio);
 	if (error == 0) {
 		zio_t *wio = zio_root(spa, NULL, NULL, ZIO_FLAG_CANFAIL);
 		zio_nowait(zio_vdev_child_io(wio, NULL, dvd,
 		    DVA_GET_OFFSET(dva), abd, len, ZIO_TYPE_WRITE,
-		    ZIO_PRIORITY_REMOVAL, 0, NULL, NULL));
+		    ZIO_PRIORITY_REMOVAL, ZIO_FLAG_CANFAIL, zgc_copy_done,
+		    NULL));
 		error = zio_wait(wio);
 	}
 	abd_free(abd);
@@ -369,7 +377,7 @@ zgc_retire_sync(void *arg, dmu_tx_t *tx)
 	uint64_t txg = dmu_tx_get_txg(tx);
 	zgc_segs_t ss = { 0 };
 
-	spa_config_enter(spa, SCL_ALLOC | SCL_VDEV, FTAG, RW_READER);
+	spa_config_enter(spa, SCL_STATE | SCL_ALLOC | SCL_VDEV, FTAG, RW_READER);
 	vdev_t *tvd = vdev_lookup_top(spa, v->zv_vdev);
 	uint64_t msid = v->zv_start >> tvd->vdev_ms_shift;
 	metaslab_t *msp = tvd->vdev_ms[msid];
@@ -379,7 +387,7 @@ zgc_retire_sync(void *arg, dmu_tx_t *tx)
 	    msp->ms_allocating_total != 0 || msp->ms_sm == NULL ||
 	    spa_has_checkpoint(spa)) {
 		mutex_exit(&msp->ms_lock);
-		spa_config_exit(spa, SCL_ALLOC | SCL_VDEV, FTAG);
+		spa_config_exit(spa, SCL_STATE | SCL_ALLOC | SCL_VDEV, FTAG);
 		return;
 	}
 	/* What is allocated: the space map and what has not reached it. */
@@ -440,7 +448,7 @@ zgc_retire_sync(void *arg, dmu_tx_t *tx)
 		vmem_free(ss.zss_seg, ss.zss_cap * sizeof (zgc_seg_t));
 
 	vdev_zoned_map_sync(tvd, tx);
-	spa_config_exit(spa, SCL_ALLOC | SCL_VDEV, FTAG);
+	spa_config_exit(spa, SCL_STATE | SCL_ALLOC | SCL_VDEV, FTAG);
 	zfs_dbgmsg("zoned gc: vdev %llu metaslab %llu retired, %llu bytes "
 	    "moved", (u_longlong_t)v->zv_vdev, (u_longlong_t)msid,
 	    (u_longlong_t)copied);
