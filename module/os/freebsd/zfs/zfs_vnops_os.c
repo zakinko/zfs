@@ -5637,10 +5637,19 @@ zfs_freebsd_setattr(struct vop_setattr_args *ap)
 		} else {
 			/*
 			 * Callers may only modify the file flags on
-			 * objects they have VADMIN rights for.
+			 * objects they have VADMIN rights for.  Under
+			 * aclscope=directory the owner has no rights of its
+			 * own: AFS has no file flags, and lets whoever holds
+			 * the directory's write right store a file's status,
+			 * so the flags need write_attributes, as chmod does.
 			 */
-			if ((error = VOP_ACCESS(vp, VADMIN, cred,
-			    curthread)) != 0)
+			if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY)
+				error = zfs_zaccess(VTOZ(vp),
+				    ACE_WRITE_ATTRIBUTES, 0, B_FALSE, cred);
+			else
+				error = VOP_ACCESS(vp, VADMIN, cred,
+				    curthread);
+			if (error != 0)
 				return (error);
 			if (zflags &
 			    (ZFS_IMMUTABLE | ZFS_APPENDONLY |
