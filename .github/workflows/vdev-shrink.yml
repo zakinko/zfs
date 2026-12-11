@@ -9,11 +9,14 @@ on:
       module_ref:
         description: 'Build the code (not the tests) from this commit'
         default: ''
+      only:
+        description: 'Run only this test of vdev_size_limit'
+        default: ''
   push:
-    branches: [ 'vdev-shrink-v4' ]
+    branches: [ 'vdev-shrink-v5' ]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.module_ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.module_ref }}-${{ github.event.inputs.only }}
   cancel-in-progress: true
 
 jobs:
@@ -32,7 +35,7 @@ jobs:
         .github/workflows/scripts/debian-user-deps.sh libelf-dev \
           libudev-dev libaio-dev libattr1-dev libffi-dev python3-dev \
           linux-headers-$(uname -r)
-        for c in $(git rev-list --reverse $BASE..HEAD~1); do
+        for c in $(git rev-list --reverse e14488264..HEAD~1); do
           git checkout -q $c
           echo "=== $(git log -1 --format='%h %s')"
           ./autogen.sh >/dev/null
@@ -95,20 +98,28 @@ jobs:
       if: github.event.inputs.module_ref == ''
       run: .github/vdev-shrink/w1.sh
     - name: Operation procedure
+      if: github.event.inputs.only == ''
       run: sudo bash .github/vdev-shrink/operation.sh 2>&1 | tee operation.log
     - name: Shrink of used pools, compared
+      if: github.event.inputs.only == ''
       run: sudo bash .github/vdev-shrink/move-compare.sh 2>&1 | tee compare.log
     - name: Depopulation suggestion
-      if: github.event.inputs.module_ref == ''
+      if: github.event.inputs.module_ref == '' && github.event.inputs.only == ''
       run: sudo bash .github/vdev-shrink/depop-suggest-test.sh 2>&1 | tee depop-suggest.log
     - name: Depopulation flow
-      if: github.event.inputs.module_ref == ''
+      if: github.event.inputs.module_ref == '' && github.event.inputs.only == ''
       run: sudo bash .github/vdev-shrink/depop.sh 2>&1 | tee depop.log
     - name: ZTS
       run: |
         sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
         T="${{ github.event.inputs.tests }}"
-        ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T ${T:-vdev_size_limit} || rc=$?
+        O="${{ github.event.inputs.only }}"
+        if [ -n "$O" ]; then
+          ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts \
+            -t tests/zfs-tests/tests/functional/vdev_size_limit/$O.ksh || rc=$?
+        else
+          ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T ${T:-vdev_size_limit} || rc=$?
+        fi
         sudo dmesg | tail -40
         sudo cat /proc/spl/kstat/zfs/dbgmsg | grep -i 'size limit' | tail -40 || true
         exit ${rc:-0}
