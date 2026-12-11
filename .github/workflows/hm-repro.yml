@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [master, patched]
+        tree: [master, patched, ubuntu]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     name: ${{ matrix.tree }}
@@ -24,6 +24,7 @@ jobs:
       with:
         path: ci
     - name: Fetch master
+      if: matrix.tree != 'ubuntu'
       run: |
         git clone -q https://github.com/openzfs/zfs.git src
         cd src
@@ -33,7 +34,15 @@ jobs:
           patch -f -p1 --dry-run -i ../ci/.github/hm/0001.patch </dev/null
           patch -f -p1 -i ../ci/.github/hm/0001.patch </dev/null
         fi
+    - name: Ubuntu's zfs
+      if: matrix.tree == 'ubuntu'
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq zfsutils-linux util-linux
+        ci/.github/hm/null_blk.sh
+        sudo modprobe zfs
     - name: Dependencies
+      if: matrix.tree != 'ubuntu'
       run: |
         sudo apt-get update -q
         cd src
@@ -46,6 +55,7 @@ jobs:
         ../ci/.github/hm/null_blk.sh
         for i in $(find /lib/modules -name zfs -type d); do sudo rm -rf $i; done
     - name: Build
+      if: matrix.tree != 'ubuntu'
       run: |
         cd src
         ./autogen.sh >/dev/null

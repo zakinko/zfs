@@ -29,20 +29,33 @@ echo 1 > $cfg/conv/power
 udevadm settle
 echo "zoned=$(cat /sys/block/${D#/dev/}/queue/zoned)"
 dmesg -C
-echo "+ zpool import -d /dev q"
-zpool import -d /dev q > imp.out 2>&1 &
-p=$!
-for i in $(seq 1 24); do kill -0 $p 2>/dev/null || break; sleep 5; done
-if kill -0 $p 2>/dev/null; then
-	echo "## zpool import has not returned after 120 seconds"
-	ps -o pid,stat,wchan:32,cmd -p $p
-	echo "## /proc/$p/stack"; cat /proc/$p/stack
-	echo "## zpool status (timeout 20)"; timeout 20 zpool status -v q; echo "= exit $?"
-	echo "## blocked tasks"; echo w > /proc/sysrq-trigger; sleep 2
-	dmesg | sed -n '/sysrq: Show Blocked State/,$p' | head -150
-else
-	wait $p; echo "= exit $?"; cat imp.out
-fi
-echo "## dmesg"; dmesg | grep -v -i sysrq | head -40
+# bg label cmd...: run it, and if it has not returned in 120 seconds,
+# show where it waits and go on.
+bg() {
+	echo "+ $*"
+	"$@" > bg.out 2>&1 &
+	local p=$!
+	for i in $(seq 1 24); do kill -0 $p 2>/dev/null || break; sleep 5; done
+	if kill -0 $p 2>/dev/null; then
+		echo "## '$*' has not returned after 120 seconds"
+		cat bg.out
+		ps -o pid,stat,wchan:32,cmd -p $p
+		echo "## /proc/$p/stack"; cat /proc/$p/stack
+		echo "## blocked tasks"; dmesg -C; echo w > /proc/sysrq-trigger; sleep 2
+		dmesg | head -200
+		STUCK=1
+		return 0
+	fi
+	wait $p; echo "= exit $?"; cat bg.out
+}
+STUCK=0
+bg zpool import -d /dev q
+[ $STUCK = 0 ] && bg zpool status -v q
+[ $STUCK = 0 ] && bg dd if=/dev/urandom of=/q/g bs=1M count=16
+[ $STUCK = 0 ] && bg zpool sync q
+[ $STUCK = 0 ] && bg zpool status -v q
+[ $STUCK = 0 ] && bg zpool export q
+[ $STUCK = 0 ] && bg zpool get -H -o value failmode q
+echo "## dmesg"; dmesg | grep -v -i sysrq | head -60
 echo "## dbgmsg"; tail -40 /proc/spl/kstat/zfs/dbgmsg
 exit 0
