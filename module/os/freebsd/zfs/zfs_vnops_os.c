@@ -2635,9 +2635,9 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 
 	/*
 	 * Under aclscope=directory the mode takes no part in access, so
-	 * changing it needs what changing other attributes needs, as AFS
-	 * lets a holder of the write right store the mode.  The set-id
-	 * bits stay with the privileged.
+	 * changing it needs what storing a status needs in AFS; see
+	 * zfs_zaccess_dirscope_status().  The set-id bits stay with the
+	 * privileged.
 	 */
 	if ((mask & AT_MODE) &&
 	    zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
@@ -2646,8 +2646,8 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 			zfs_exit(zfsvfs, FTAG);
 			return (err);
 		}
-		if ((err = zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0,
-		    skipaclchk, cr)) != 0) {
+		if ((err = zfs_zaccess_dirscope_status(zp, skipaclchk,
+		    cr)) != 0) {
 			zfs_exit(zfsvfs, FTAG);
 			return (err);
 		}
@@ -5639,13 +5639,12 @@ zfs_freebsd_setattr(struct vop_setattr_args *ap)
 			 * Callers may only modify the file flags on
 			 * objects they have VADMIN rights for.  Under
 			 * aclscope=directory the owner has no rights of its
-			 * own: AFS has no file flags, and lets whoever holds
-			 * the directory's write right store a file's status,
-			 * so the flags need write_attributes, as chmod does.
+			 * own: AFS has no file flags, so the flags need what
+			 * chmod needs there; see zfs_zaccess_dirscope_status().
 			 */
 			if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY)
-				error = zfs_zaccess(VTOZ(vp),
-				    ACE_WRITE_ATTRIBUTES, 0, B_FALSE, cred);
+				error = zfs_zaccess_dirscope_status(VTOZ(vp),
+				    B_FALSE, cred);
 			else
 				error = VOP_ACCESS(vp, VADMIN, cred,
 				    curthread);

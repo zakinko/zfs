@@ -739,16 +739,30 @@ and a hard link to a file in another directory fails with
 .Er EXDEV .
 The mode takes no part in access:
 .Xr chmod 2
-changes the mode bits and leaves every ACL alone, and needs
+changes the mode bits and leaves every ACL alone.
+Changing the mode or the user file flags of a file needs
 .Sy write_attributes
-rather than
-.Sy write_acl .
+from its directory rather than
+.Sy write_acl ,
+and of a directory
+.Sy delete_child ,
+.Sy add_file
+or
+.Sy add_subdirectory
+on its own ACL, as AFS lets the holder of write, or of delete or insert,
+store a status.
 The owner holds no rights beyond what the ACL grants,
 .Sy owner@
 and
 .Sy group@
 entries grant and deny nothing, and only a privileged user may set the
 set user ID or set group ID bits.
+.Fx Ns 's
+.Xr nfsd 8
+does not recall the delegations of the files in a directory when the
+directory's ACL changes, so leave
+.Va vfs.nfsd.issue_delegations
+at 0 when exporting such a file system over NFSv4.
 This value is supported on
 .Fx
 only.

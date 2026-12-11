@@ -221,6 +221,7 @@ uint64_t zfs_mode_compute(uint64_t, zfs_acl_t *,
 int zfs_acl_node_read(struct znode *, boolean_t, zfs_acl_t **, boolean_t);
 uint64_t zfs_acl_gen_new(void);
 int zfs_acl_dirscope_gen(struct znode *, uint64_t *);
+int zfs_zaccess_dirscope_status(struct znode *, boolean_t, cred_t *);
 int zfs_acl_chown_setattr(struct znode *);
 
 /* Shared core implementations. */
