@@ -127,6 +127,8 @@ jobs:
           sudo pip3 install --break-system-packages virtme-ng ply
           sudo git clone -q https://github.com/kofemann/pynfs.git /opt/pynfs
           sudo cp .github/workflows/scripts/st_ownerov.py /opt/pynfs/nfs4.0/servertests/
+          sudo sed -i 's/__all__ = \[ /__all__ = [ "st_ownerov.py", /' /opt/pynfs/nfs4.0/servertests/__init__.py
+          grep -q st_ownerov /opt/pynfs/nfs4.0/servertests/__init__.py
           (cd /opt/pynfs && sudo python3 setup.py build > /dev/null)
           sudo chmod 666 /dev/kvm
           chmod a+rx $HOME
