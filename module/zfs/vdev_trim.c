@@ -1520,7 +1520,7 @@ vdev_autotrim(spa_t *spa)
 		mutex_enter(&tvd->vdev_autotrim_lock);
 		if (vdev_writeable(tvd) && !tvd->vdev_removing &&
 		    tvd->vdev_autotrim_thread == NULL &&
-		    !tvd->vdev_rz_expanding) {
+		    !tvd->vdev_rz_expanding && tvd->vdev_zone_shift == 0) {
 			ASSERT3P(tvd->vdev_top, ==, tvd);
 
 			tvd->vdev_autotrim_thread = thread_create(NULL, 0,

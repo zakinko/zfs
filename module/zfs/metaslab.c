@@ -508,7 +508,8 @@ metaslab_class_validate(metaslab_class_t *mc)
 			vdev_t *vd = mg->mg_vd;
 
 			ASSERT3P(vd->vdev_top, ==, vd);
-			ASSERT(vd->vdev_mg == mg || vd->vdev_log_mg == mg);
+			ASSERT(vd->vdev_mg == mg || vd->vdev_log_mg == mg ||
+			    vd->vdev_zoned_mg == mg);
 			ASSERT3P(mg->mg_class, ==, mc);
 			ASSERT3P(vd->vdev_ops, !=, &vdev_hole_ops);
 			ASSERT0(zfs_refcount_count(&mga->mga_queue_depth));

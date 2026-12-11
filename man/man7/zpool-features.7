@@ -1065,6 +1065,23 @@ when a ZIL is created for at least one dataset and will be returned to the
 .Sy enabled
 state when it is destroyed for all datasets that use this feature.
 .
+.feature org.openzfs zoned_vdevs no
+This feature allows host-managed zoned devices
+.Pq SMR disks that take writes only at the write pointer of each zone
+as single disks or mirrors in the normal class.
+On such a vdev the allocatable space starts at a zone boundary,
+metaslabs are zones, and there are no labels at the end of the device,
+so other software cannot read the pool.
+Sequential zones hold file and volume data only.
+.Pp
+This feature becomes
+.Sy active
+when a zoned vdev is added to the pool and will never return to being
+.Sy enabled .
+Zoned devices are accepted only while the
+.Sy zfs_zoned_enabled
+module parameter is set.
+.
 .feature com.delphix zpool_checkpoint yes
 This feature enables the
 .Nm zpool Cm checkpoint

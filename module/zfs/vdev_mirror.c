@@ -172,7 +172,7 @@ vdev_mirror_load(mirror_map_t *mm, vdev_t *vd, uint64_t zio_offset)
 
 	/* Fix zio_offset for leaf vdevs */
 	if (vd->vdev_ops->vdev_op_leaf)
-		zio_offset += VDEV_LABEL_START_SIZE;
+		zio_offset += vdev_label_start_size(vd);
 
 	/* Standard load based on pending queue length. */
 	load = vdev_queue_length(vd);

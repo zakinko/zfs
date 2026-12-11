@@ -260,6 +260,9 @@ struct vdev {
 	uint64_t	vdev_ms_count;	/* number of metaslabs		*/
 	metaslab_group_t *vdev_mg;	/* metaslab group		*/
 	metaslab_group_t *vdev_log_mg;	/* embedded slog metaslab group	*/
+	metaslab_group_t *vdev_zoned_mg; /* sequential zone metaslabs	*/
+	uint64_t	*vdev_zone_conv; /* conventional zone runs	*/
+	uint_t		vdev_zone_nconv; /* entries in vdev_zone_conv	*/
 	metaslab_t	**vdev_ms;	/* metaslab array		*/
 	txg_list_t	vdev_ms_list;	/* per-txg dirty metaslab lists	*/
 	txg_list_t	vdev_dtl_list;	/* per-txg dirty DTL lists	*/
@@ -578,6 +581,36 @@ typedef struct vdev_label {
  */
 #define	VDEV_TRUSTED_LABELS(vd)	\
 	((vd)->vdev_tail_labels_foreign ? VDEV_LABELS_HEAD : VDEV_LABELS_ALL)
+
+/*
+ * The zone size shift of the layout a leaf is part of: its top-level
+ * vdev's once that is known, otherwise the one its own zone report gives.
+ * 0 when the leaf is not zoned.
+ */
+#define	VDEV_ZONE_SHIFT(vd)						\
+	(((vd)->vdev_top != NULL && (vd)->vdev_top->vdev_zone_shift != 0) ? \
+	(vd)->vdev_top->vdev_zone_shift : (vd)->vdev_zone_shift)
+
+/*
+ * On a zoned leaf the allocatable space starts at the first zone boundary
+ * past the front labels and boot area, so that metaslabs and zones line
+ * up, and there are no labels at the end: labels 2 and 3 would fall in a
+ * sequential zone and could not be rewritten.
+ */
+static inline uint64_t
+vdev_label_start_size(vdev_t *vd)
+{
+	uint64_t shift = VDEV_ZONE_SHIFT(vd);
+
+	return (shift == 0 ? VDEV_LABEL_START_SIZE :
+	    MAX(VDEV_LABEL_START_SIZE, 1ULL << shift));
+}
+
+static inline uint64_t
+vdev_label_end_size(vdev_t *vd)
+{
+	return (VDEV_ZONE_SHIFT(vd) == 0 ? VDEV_LABEL_END_SIZE : 0);
+}
 
 #define	VDEV_OFFSET_IS_LABEL(vd, off)                           \
 	(((off) < VDEV_LABEL_START_SIZE) ||                     \
