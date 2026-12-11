@@ -12,6 +12,7 @@ dist_zedexec_SCRIPTS = \
 	%D%/data-notify.sh \
 	%D%/deadman-sync-slot_off.sh \
 	%D%/generic-notify.sh \
+	%D%/io-depop-suggest.sh \
 	%D%/pool_import-sync-led.sh \
 	%D%/resilver_finish-notify.sh \
 	%D%/resilver_finish-start-scrub.sh \
