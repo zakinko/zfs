@@ -44,9 +44,11 @@ log_onexit cleanup
 
 log_must set_tunable32 ZONED_ENABLED 1
 
-typeset a=$(zoned_dev_create zfszda 1024 64 3)
+# A device left by an earlier step of the rig would hide this one.
+zoned_dev_destroy_all
+typeset a=$(zoned_dev_create zfszdcond 1024 64 3)
 [[ -b $a ]] || log_fail "no zoned device"
-typeset nb=$NULLB_CFG/zfszda
+typeset nb=$NULLB_CFG/zfszdcond
 [[ -f $nb/zone_offline && -f $nb/zone_readonly ]] || \
     log_unsupported "null_blk cannot set zone conditions"
 # 64M zones of 512-byte sectors.
