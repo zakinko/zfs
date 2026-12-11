@@ -138,6 +138,7 @@ zfs_znode_cache_constructor(void *buf, void *arg, int kmflags)
 	zfs_rangelock_init(&zp->z_rangelock, zfs_rangelock_cb, zp);
 
 	zp->z_acl_cached = NULL;
+	zp->z_dirscope_acl = NULL;
 	zp->z_xattr_cached = NULL;
 	zp->z_xattr_parent = 0;
 	zp->z_vnode = NULL;
@@ -161,6 +162,7 @@ zfs_znode_cache_destructor(void *buf, void *arg)
 	zfs_rangelock_fini(&zp->z_rangelock);
 
 	ASSERT0P(zp->z_acl_cached);
+	ASSERT0P(zp->z_dirscope_acl);
 	ASSERT0P(zp->z_xattr_cached);
 }
 
@@ -348,6 +350,7 @@ zfs_znode_sa_init(zfsvfs_t *zfsvfs, znode_t *zp,
 
 	ASSERT0P(zp->z_sa_hdl);
 	ASSERT0P(zp->z_acl_cached);
+	ASSERT0P(zp->z_dirscope_acl);
 	if (sa_hdl == NULL) {
 		VERIFY0(sa_handle_get_from_db(zfsvfs->z_os, db, zp,
 		    SA_HDL_SHARED, &zp->z_sa_hdl));
@@ -439,6 +442,7 @@ zfs_znode_alloc(zfsvfs_t *zfsvfs, dmu_buf_t *db, int blksz,
 	zp->z_sa_hdl = NULL;
 	zp->z_unlinked = 0;
 	zp->z_atime_dirty = 0;
+	zp->z_acl_gen = zfs_acl_gen_new();
 	zp->z_xattr_dir_absent = B_FALSE;
 	zp->z_mapcnt = 0;
 	zp->z_id = db->db_object;
@@ -1130,6 +1134,11 @@ zfs_rezget(znode_t *zp)
 		zfs_acl_free(zp->z_acl_cached);
 		zp->z_acl_cached = NULL;
 	}
+	if (zp->z_dirscope_acl) {
+		zfs_acl_free(zp->z_dirscope_acl);
+		zp->z_dirscope_acl = NULL;
+	}
+	zp->z_acl_gen = zfs_acl_gen_new();
 	mutex_exit(&zp->z_acl_lock);
 
 	rw_enter(&zp->z_xattr_lock, RW_WRITER);
@@ -1339,6 +1348,10 @@ zfs_znode_free(znode_t *zp)
 	if (zp->z_acl_cached) {
 		zfs_acl_free(zp->z_acl_cached);
 		zp->z_acl_cached = NULL;
+	}
+	if (zp->z_dirscope_acl) {
+		zfs_acl_free(zp->z_dirscope_acl);
+		zp->z_dirscope_acl = NULL;
 	}
 
 	zfs_znode_free_kmem(zp);
