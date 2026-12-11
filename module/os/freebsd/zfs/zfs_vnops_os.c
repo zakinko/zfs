@@ -2013,14 +2013,20 @@ zfs_getattr(vnode_t *vp, vattr_t *vap, int flags, cred_t *cr)
 	 * Under aclscope=directory a change to the directory's ACL changes
 	 * access to the file, so it must move the file's change attribute,
 	 * which NFSv4 clients key their cached access answers on.  Both
-	 * terms only grow, so the sum moves whenever either does.
+	 * terms only grow, so the sum moves whenever either does.  The
+	 * zfs_zaccess() above has just looked the directory up and left
+	 * its generation on zp; look it up again only when it was skipped.
 	 */
 	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
 	    vp->v_type != VDIR) {
 		uint64_t pgen;
 
-		if (zfs_acl_dirscope_gen(zp, &pgen) == 0)
+		if (!skipaclchk) {
+			vap->va_filerev +=
+			    atomic_load_64(&zp->z_dirscope_pgen);
+		} else if (zfs_acl_dirscope_gen(zp, &pgen) == 0) {
 			vap->va_filerev += pgen;
+		}
 	}
 
 	/*

@@ -1294,12 +1294,17 @@ zfs_acl_dirscope(znode_t *zp, zfs_acl_t **aclpp, boolean_t *freeit)
 	}
 
 	mutex_enter(&zp->z_acl_lock);
+	/*
+	 * The generation is kept even without the cache, for
+	 * zfs_getattr() to build the change attribute from without
+	 * looking the directory up again.
+	 */
+	zp->z_dirscope_pobj = dzp->z_id;
+	zp->z_dirscope_pgen = pgen;
 	if (cache) {
 		if (zp->z_dirscope_acl != NULL)
 			zfs_acl_free(zp->z_dirscope_acl);
 		zp->z_dirscope_acl = aclp;
-		zp->z_dirscope_pobj = dzp->z_id;
-		zp->z_dirscope_pgen = pgen;
 		zp->z_dirscope_inherit = inherit;
 	}
 	vrele(ZTOV(dzp));
