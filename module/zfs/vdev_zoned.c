@@ -489,6 +489,10 @@ vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
 	    tvd->vdev_children;
 	uint64_t wp = 0;
 
+	/* A retired metaslab whose zone was given to another has none. */
+	if (vdev_zoned_phys_zone(tvd, msid) == (UINT64_MAX >> 1))
+		return (0);
+
 	for (int pass = 0; pass < 2; pass++) {
 		for (uint64_t c = 0; c < nleaves; c++) {
 			vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
