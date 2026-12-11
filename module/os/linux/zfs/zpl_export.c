@@ -246,3 +246,20 @@ const struct export_operations zpl_export_operations = {
 	.get_parent		= zpl_get_parent,
 	.commit_metadata	= zpl_commit_metadata,
 };
+
+#ifdef EXPORT_OP_NO_OWNER_OVERRIDE
+/*
+ * Under aclscope=directory the owner of a file has only what the ACL
+ * of its directory gives it, and cannot change that ACL by owning the
+ * file, so nfsd must not pass the owner without asking.
+ */
+const struct export_operations zpl_export_operations_aclscope = {
+	.encode_fh		= zpl_encode_fh,
+	.fh_to_dentry		= zpl_fh_to_dentry,
+	.fh_to_parent		= zpl_fh_to_parent,
+	.get_name		= zpl_get_name,
+	.get_parent		= zpl_get_parent,
+	.commit_metadata	= zpl_commit_metadata,
+	.flags			= EXPORT_OP_NO_OWNER_OVERRIDE,
+};
+#endif

@@ -283,10 +283,32 @@ acl_inherit_changed_cb(void *arg, uint64_t newval)
 	((zfsvfs_t *)arg)->z_acl_inherit = newval;
 }
 
+/*
+ * The export operations tell nfsd whether it may pass the owner of a
+ * file without asking (EXPORT_OP_NO_OWNER_OVERRIDE), which depends on
+ * aclscope, so the superblock follows the property.
+ */
+static void
+zfs_set_export_op(zfsvfs_t *zfsvfs)
+{
+	struct super_block *sb = zfsvfs->z_sb;
+
+	if (sb == NULL)
+		return;
+#ifdef EXPORT_OP_NO_OWNER_OVERRIDE
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
+		WRITE_ONCE(sb->s_export_op, &zpl_export_operations_aclscope);
+		return;
+	}
+#endif
+	WRITE_ONCE(sb->s_export_op, &zpl_export_operations);
+}
+
 static void
 acl_scope_changed_cb(void *arg, uint64_t newval)
 {
 	((zfsvfs_t *)arg)->z_acl_scope = newval;
+	zfs_set_export_op(arg);
 }
 
 static void
@@ -1519,7 +1541,7 @@ zfs_domount(struct super_block *sb, const char *osname,
 	/* Set callback operations for the file system. */
 	sb->s_op = &zpl_super_operations;
 	sb->s_xattr = zpl_xattr_handlers;
-	sb->s_export_op = &zpl_export_operations;
+	zfs_set_export_op(zfsvfs);
 
 #ifdef HAVE_SET_DEFAULT_D_OP
 	set_default_d_op(sb, &zpl_dentry_operations);

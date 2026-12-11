@@ -61,6 +61,9 @@ extern void zpl_prune_sb(uint64_t nr_to_scan, void *arg);
 extern const struct super_operations zpl_super_operations;
 extern const struct dentry_operations zpl_dentry_operations;
 extern const struct export_operations zpl_export_operations;
+#ifdef EXPORT_OP_NO_OWNER_OVERRIDE
+extern const struct export_operations zpl_export_operations_aclscope;
+#endif
 extern struct file_system_type zpl_fs_type;
 
 /* zpl_xattr.c */
