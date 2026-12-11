@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: CDDL-1.0
+/*
+ * This file and its contents are supplied under the terms of the
+ * Common Development and Distribution License ("CDDL"), version 1.0.
+ * You may only use this file in accordance with the terms of version
+ * 1.0 of the CDDL.
+ *
+ * A full copy of the text of the CDDL should have accompanied this
+ * source.  A copy of the CDDL is also available via the Internet at
+ * https://opensource.org/license/CDDL-1.0.
+ */
+
+/*
+ * Copyright (c) 2026 by Showta Ishizaki. All rights reserved.
+ */
+
+#ifndef _SYS_VDEV_ZONED_H
+#define	_SYS_VDEV_ZONED_H
+
+#include <sys/spa.h>
+
+#ifdef	__cplusplus
+extern "C" {
+#endif
+
+/*
+ * One zone of a host-managed leaf, from the report libzfs passed in.
+ * vz_wp is the write pointer in bytes from the start of the zone.
+ */
+typedef struct vdev_zone {
+	uint8_t		vz_type;	/* ZONE_TYPE_* */
+	uint8_t		vz_cond;	/* ZONE_COND_* */
+	uint64_t	vz_wp;
+} vdev_zone_t;
+
+extern int zfs_zoned_enabled;
+
+extern void vdev_zoned_parse(vdev_t *vd, nvlist_t *nv);
+extern void vdev_zoned_copy(vdev_t *svd, vdev_t *dvd);
+extern void vdev_zoned_free(vdev_t *vd);
+extern int vdev_zoned_open(vdev_t *vd, uint64_t zone_size, uint64_t psize);
+
+#ifdef	__cplusplus
+}
+#endif
+
+#endif	/* _SYS_VDEV_ZONED_H */

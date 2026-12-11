@@ -1590,6 +1590,24 @@ zpool_create_error_from_info(libzfs_handle_t *hdl, zfs_cmd_t *zc)
 }
 
 /*
+ * Pass the vdev config to the kernel with the zone report of every
+ * host-managed leaf added (see zpool_add_zone_reports()).  The report
+ * goes to the kernel only; the caller's nvlist is left as it was.
+ */
+static int
+zpool_write_conf_zoned(libzfs_handle_t *hdl, zfs_cmd_t *zc, nvlist_t *nv,
+    boolean_t check)
+{
+	nvlist_t *dup = fnvlist_dup(nv);
+	int error = zpool_add_zone_reports(hdl, dup, check);
+
+	if (error == 0)
+		zcmd_write_conf_nvlist(hdl, zc, dup);
+	fnvlist_free(dup);
+	return (error);
+}
+
+/*
  * Create the named pool, using the provided vdev list.  It is assumed
  * that the consumer has already validated the contents of the nvlist, so we
  * don't have to worry about error semantics.
@@ -1613,7 +1631,8 @@ zpool_create(libzfs_handle_t *hdl, const char *pool, nvlist_t *nvroot,
 	if (!zpool_name_valid(hdl, B_FALSE, pool))
 		return (zfs_error(hdl, EZFS_INVALIDNAME, errbuf));
 
-	zcmd_write_conf_nvlist(hdl, &zc, nvroot);
+	if (zpool_write_conf_zoned(hdl, &zc, nvroot, B_TRUE) != 0)
+		return (zfs_error(hdl, EZFS_BADDEV, errbuf));
 
 	if (props) {
 		prop_flags_t flags = { .create = B_TRUE, .import = B_FALSE };
@@ -1964,7 +1983,8 @@ zpool_add(zpool_handle_t *zhp, nvlist_t *nvroot, boolean_t check_ashift)
 		return (zfs_error(hdl, EZFS_BADVERSION, errbuf));
 	}
 
-	zcmd_write_conf_nvlist(hdl, &zc, nvroot);
+	if (zpool_write_conf_zoned(hdl, &zc, nvroot, B_TRUE) != 0)
+		return (zfs_error(hdl, EZFS_BADDEV, errbuf));
 	(void) strlcpy(zc.zc_name, zhp->zpool_name, sizeof (zc.zc_name));
 	zc.zc_flags = check_ashift;
 
@@ -2405,7 +2425,10 @@ zpool_import_props(libzfs_handle_t *hdl, nvlist_t *config, const char *newname,
 
 	zc.zc_guid = fnvlist_lookup_uint64(config, ZPOOL_CONFIG_POOL_GUID);
 
-	zcmd_write_conf_nvlist(hdl, &zc, config);
+	if (zpool_write_conf_zoned(hdl, &zc, config, B_FALSE) != 0) {
+		zcmd_free_nvlists(&zc);
+		return (zfs_error(hdl, EZFS_BADDEV, errbuf));
+	}
 	zcmd_alloc_dst_nvlist(hdl, &zc, zc.zc_nvlist_conf_size * 2);
 
 	zc.zc_cookie = flags;
@@ -4016,7 +4039,8 @@ zpool_vdev_attach(zpool_handle_t *zhp, const char *old_disk,
 
 	free(newname);
 
-	zcmd_write_conf_nvlist(hdl, &zc, nvroot);
+	if (zpool_write_conf_zoned(hdl, &zc, nvroot, B_TRUE) != 0)
+		return (zfs_error(hdl, EZFS_BADDEV, errbuf));
 
 	ret = zfs_ioctl(hdl, ZFS_IOC_VDEV_ATTACH, &zc);
 

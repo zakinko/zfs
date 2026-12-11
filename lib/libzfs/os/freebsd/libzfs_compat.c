@@ -237,6 +237,13 @@ zpool_relabel_disk(libzfs_handle_t *hdl, const char *path, const char *msg)
 }
 
 int
+zpool_add_zone_reports(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
+{
+	(void) hdl, (void) nv, (void) check;
+	return (0);
+}
+
+int
 zpool_label_disk(libzfs_handle_t *hdl, zpool_handle_t *zhp, const char *name)
 {
 	(void) hdl, (void) zhp, (void) name;

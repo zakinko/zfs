@@ -3049,6 +3049,26 @@ print_status_config(zpool_handle_t *zhp, status_cbdata_t *cb, const char *name,
 			(void) printf("unsupported minimum blocksize");
 			break;
 
+		case VDEV_AUX_ZONED_DISABLED:
+			(void) printf("zoned device, zfs_zoned_enabled is 0");
+			break;
+
+		case VDEV_AUX_ZONED_NO_REPORT:
+			(void) printf("no usable zone report");
+			break;
+
+		case VDEV_AUX_ZONED_NO_CONV:
+			(void) printf("no conventional zone for the labels");
+			break;
+
+		case VDEV_AUX_ZONED_CAPACITY:
+			(void) printf("zone capacity below zone size");
+			break;
+
+		case VDEV_AUX_ZONED_CONFIG:
+			(void) printf("unsupported use of a zoned device");
+			break;
+
 		case VDEV_AUX_SPARED:
 			verify(nvlist_lookup_uint64(nv, ZPOOL_CONFIG_GUID,
 			    &spare_cb.cb_guid) == 0);
@@ -3263,6 +3283,26 @@ print_import_config(status_cbdata_t *cb, const char *name, nvlist_t *nv,
 
 		case VDEV_AUX_BAD_LABEL:
 			(void) printf("invalid label");
+			break;
+
+		case VDEV_AUX_ZONED_DISABLED:
+			(void) printf("zoned device, zfs_zoned_enabled is 0");
+			break;
+
+		case VDEV_AUX_ZONED_NO_REPORT:
+			(void) printf("no usable zone report");
+			break;
+
+		case VDEV_AUX_ZONED_NO_CONV:
+			(void) printf("no conventional zone for the labels");
+			break;
+
+		case VDEV_AUX_ZONED_CAPACITY:
+			(void) printf("zone capacity below zone size");
+			break;
+
+		case VDEV_AUX_ZONED_CONFIG:
+			(void) printf("unsupported use of a zoned device");
 			break;
 
 		default:

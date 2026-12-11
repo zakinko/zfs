@@ -24,6 +24,7 @@
 #include <sys/vdev_disk.h>
 #include <sys/vdev_impl.h>
 #include <sys/vdev_trim.h>
+#include <sys/vdev_zoned.h>
 #include <sys/abd.h>
 #include <sys/fs/zfs.h>
 #include <sys/zio.h>
@@ -506,16 +507,18 @@ vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
 
 	/*
 	 * A host-managed zoned device fails any write that is not at the
-	 * write pointer of its zone.  The allocator places blocks anywhere
-	 * and the labels are rewritten in place, so a pool on one would
-	 * take write errors as soon as it is used.  Refuse it here, where
-	 * create, add, attach, replace and import all pass.  Host-aware
-	 * devices accept random writes and are left alone.
+	 * write pointer of its zone.  vdev_zoned_open() refuses it unless
+	 * zoned support is enabled and the report libzfs passed in fits
+	 * the device; create, add, attach, replace and import all pass
+	 * here.  Host-aware devices accept random writes and are left
+	 * alone.
 	 */
 	if (vdev_disk_is_host_managed(bdev)) {
-		v->vdev_stat.vs_aux = VDEV_AUX_OPEN_FAILED;
-		vdev_dbgmsg(v, "host-managed zoned device is not supported");
-		return (SET_ERROR(ENOTSUP));
+		int error = vdev_zoned_open(v,
+		    (uint64_t)bdev_zone_sectors(bdev) << SECTOR_BITS,
+		    bdev_capacity(bdev));
+		if (error != 0)
+			return (error);
 	}
 
 	/*  Determine the physical block size */

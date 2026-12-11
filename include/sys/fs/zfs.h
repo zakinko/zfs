@@ -935,6 +935,10 @@ typedef struct zpool_load_policy {
 
 #define	ZPOOL_CONFIG_WHOLE_DISK		"whole_disk"
 #define	ZPOOL_CONFIG_VDEV_ROTATIONAL	"rotational"
+#define	ZPOOL_CONFIG_ZONE_REPORT	"zone_report"		/* not stored */
+#define	ZPOOL_CONFIG_ZONE_SECTORS	"zone_sectors"		/* not stored */
+#define	ZPOOL_CONFIG_ZONE_MAX_OPEN	"zone_max_open"		/* not stored */
+#define	ZPOOL_CONFIG_ZONE_CAP_SHORT	"zone_cap_short"	/* not stored */
 #define	ZPOOL_CONFIG_ERRCOUNT		"error_count"
 #define	ZPOOL_CONFIG_NOT_PRESENT	"not_present"
 #define	ZPOOL_CONFIG_SPARES		"spares"
@@ -1187,7 +1191,40 @@ typedef enum vdev_aux {
 	VDEV_AUX_ACTIVE,	/* vdev active on a different host	*/
 	VDEV_AUX_CHILDREN_OFFLINE, /* all children are offline		*/
 	VDEV_AUX_ASHIFT_TOO_BIG, /* vdev's min block size is too large   */
+	VDEV_AUX_ZONED_DISABLED, /* zoned, zfs_zoned_enabled is 0	*/
+	VDEV_AUX_ZONED_NO_REPORT, /* opened without a zone report	*/
+	VDEV_AUX_ZONED_NO_CONV,	/* no conventional zone for the labels	*/
+	VDEV_AUX_ZONED_CAPACITY, /* zone capacity below the zone size	*/
+	VDEV_AUX_ZONED_CONFIG,	/* zoned device used where it cannot be	*/
 } vdev_aux_t;
+
+/*
+ * The zone report that libzfs passes in with a host-managed leaf
+ * (ZPOOL_CONFIG_ZONE_REPORT) has one entry per zone: the zone type and
+ * condition, and the write pointer as a count of 512-byte sectors from
+ * the start of the zone.  The type and condition values are those of
+ * Linux include/uapi/linux/blkzoned.h (enum blk_zone_type,
+ * enum blk_zone_cond), which in turn are the ZBC/ZAC values.
+ */
+#define	ZONE_REPORT_ENCODE(type, cond, wp)	\
+	(((uint64_t)(type) << 56) | ((uint64_t)(cond) << 48) | \
+	((uint64_t)(wp) & 0xffffffffffffULL))
+#define	ZONE_REPORT_TYPE(e)	((uint8_t)((e) >> 56))
+#define	ZONE_REPORT_COND(e)	((uint8_t)((e) >> 48))
+#define	ZONE_REPORT_WP(e)	((e) & 0xffffffffffffULL)
+
+#define	ZONE_TYPE_CONVENTIONAL	0x1
+#define	ZONE_TYPE_SEQWRITE_REQ	0x2
+#define	ZONE_TYPE_SEQWRITE_PREF	0x3
+
+#define	ZONE_COND_NOT_WP	0x0
+#define	ZONE_COND_EMPTY		0x1
+#define	ZONE_COND_IMP_OPEN	0x2
+#define	ZONE_COND_EXP_OPEN	0x3
+#define	ZONE_COND_CLOSED	0x4
+#define	ZONE_COND_READONLY	0xD
+#define	ZONE_COND_FULL		0xE
+#define	ZONE_COND_OFFLINE	0xF
 
 /*
  * pool state.  The following states are written to disk as part of the normal

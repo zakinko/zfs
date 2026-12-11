@@ -238,6 +238,12 @@ struct vdev {
 	boolean_t	vdev_expanding;	/* expand the vdev?		*/
 	boolean_t	vdev_reopening;	/* reopen in progress?		*/
 	boolean_t	vdev_nonrot;	/* true if solid state		*/
+	/* Host-managed zoned leaf (vdev_zoned.c); vdev_zones NULL if not */
+	uint64_t	vdev_zone_shift; /* log2 of the zone size	*/
+	uint64_t	vdev_nzones;	/* zones in vdev_zones		*/
+	struct vdev_zone *vdev_zones;	/* from the zone report		*/
+	uint64_t	vdev_zone_max_open; /* open zone limit, 0 = none */
+	uint64_t	vdev_zone_cap_short; /* zones with capacity < size */
 	int		vdev_load_error; /* error on last load		*/
 	int		vdev_open_error; /* error on last open		*/
 	int		vdev_validate_error; /* error on last validate	*/

@@ -516,6 +516,29 @@ zfs_dev_is_dm(const char *dev_name)
 }
 
 /*
+ * True if the block layer reports dev_name as a host-managed zoned
+ * device.
+ */
+static boolean_t
+zfs_dev_is_host_managed(const char *dev_name)
+{
+	char real[MAXPATHLEN], sysfs[MAXPATHLEN], model[32] = "";
+	FILE *f;
+
+	if (realpath(dev_name, real) == NULL)
+		return (B_FALSE);
+	(void) snprintf(sysfs, sizeof (sysfs),
+	    "/sys/class/block/%s/queue/zoned", zfs_basename(real));
+	if ((f = fopen(sysfs, "re")) == NULL)
+		return (B_FALSE);
+	if (fgets(model, sizeof (model), f) == NULL)
+		model[0] = '\0';
+	(void) fclose(f);
+
+	return (strncmp(model, "host-managed", 12) == 0);
+}
+
+/*
  * By "whole disk" we mean an entire physical disk (something we can
  * label, toggle the write cache on, etc.) as opposed to the full
  * capacity of a pseudo-device such as lofi or did.  We act as if we
@@ -531,6 +554,15 @@ zfs_dev_is_whole_disk(const char *dev_name)
 
 	if ((fd = open(dev_name, O_RDONLY | O_DIRECT | O_CLOEXEC)) < 0)
 		return (B_FALSE);
+
+	/*
+	 * Linux does not create partitions on a host-managed zoned device
+	 * (block/partitions/core.c), so it is used as it is.
+	 */
+	if (zfs_dev_is_host_managed(dev_name)) {
+		(void) close(fd);
+		return (B_FALSE);
+	}
 
 	if (efi_alloc_and_init(fd, EFI_NUMPAR, &label) != 0) {
 		(void) close(fd);

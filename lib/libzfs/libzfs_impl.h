@@ -234,6 +234,8 @@ extern int do_unmount(zfs_handle_t *zhp, const char *mntpt, int flags);
 extern int libzfs_load_module(void);
 extern int zpool_relabel_disk(libzfs_handle_t *hdl, const char *path,
     const char *msg);
+extern int zpool_add_zone_reports(libzfs_handle_t *hdl, nvlist_t *nv,
+    boolean_t check);
 extern int find_shares_object(differ_info_t *di);
 
 #ifdef	__cplusplus

@@ -411,6 +411,17 @@ is_host_managed(const char *path)
 	return (hm);
 }
 
+static boolean_t
+zoned_enabled(void)
+{
+	char path[] = "/sys/module/zfs/parameters/zfs_zoned_enabled";
+	char *val = zpool_sysfs_gets(path);
+	boolean_t on = (val != NULL && strcmp(val, "0") != 0);
+
+	free(val);
+	return (on);
+}
+
 int
 check_device(const char *path, boolean_t force,
     boolean_t isspare, boolean_t iswholedisk)
@@ -418,9 +429,10 @@ check_device(const char *path, boolean_t force,
 	blkid_cache cache;
 	int error;
 
-	if (is_host_managed(path)) {
+	if (is_host_managed(path) && !zoned_enabled()) {
 		(void) fprintf(stderr, "%s is a host-managed zoned device, "
-		    "which ZFS does not support.\n", path);
+		    "which ZFS does not support while the zfs_zoned_enabled "
+		    "module parameter is 0.\n", path);
 		return (-1);
 	}
 
