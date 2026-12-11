@@ -296,8 +296,10 @@ zgc_seg_add(void *arg, uint64_t start, uint64_t size)
 		zgc_seg_t *seg = vmem_alloc(cap * sizeof (zgc_seg_t),
 		    KM_SLEEP);
 		if (ss->zss_cap != 0) {
-			memcpy(seg, ss->zss_seg, ss->zss_n * sizeof (zgc_seg_t));
-			vmem_free(ss->zss_seg, ss->zss_cap * sizeof (zgc_seg_t));
+			memcpy(seg, ss->zss_seg,
+			    ss->zss_n * sizeof (zgc_seg_t));
+			vmem_free(ss->zss_seg,
+			    ss->zss_cap * sizeof (zgc_seg_t));
 		}
 		ss->zss_seg = seg;
 		ss->zss_cap = cap;
@@ -398,8 +400,8 @@ zgc_retire_sync(void *arg, dmu_tx_t *tx)
 
 	uint64_t copied = 0;
 	for (uint64_t i = 0; i < ss.zss_n; i++) {
-		for (uint64_t off = ss.zss_seg[i].zs_start;
-		    off < ss.zss_seg[i].zs_end; ) {
+		uint64_t off = ss.zss_seg[i].zs_start;
+		while (off < ss.zss_seg[i].zs_end) {
 			uint64_t len = MIN(ss.zss_seg[i].zs_end - off,
 			    SPA_MAXBLOCKSIZE);
 			int error = zgc_copy(spa, tvd, msid, off, len, txg);
