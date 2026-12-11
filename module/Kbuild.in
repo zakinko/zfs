@@ -424,6 +424,7 @@ ZFS_OBJS := \
 	vdev_root.o \
 	vdev_trim.o \
 	vdev_zoned.o \
+	vdev_zoned_gc.o \
 	zap.o \
 	zap_fat.o \
 	zap_impl.o \

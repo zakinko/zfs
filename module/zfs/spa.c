@@ -2195,6 +2195,10 @@ spa_destroy_aux_threads(spa_t *spa)
 		zthr_destroy(spa->spa_livelist_delete_zthr);
 		spa->spa_livelist_delete_zthr = NULL;
 	}
+	if (spa->spa_zoned_gc_zthr != NULL) {
+		zthr_destroy(spa->spa_zoned_gc_zthr);
+		spa->spa_zoned_gc_zthr = NULL;
+	}
 	if (spa->spa_livelist_condense_zthr != NULL) {
 		zthr_destroy(spa->spa_livelist_condense_zthr);
 		spa->spa_livelist_condense_zthr = NULL;
@@ -3694,6 +3698,7 @@ spa_spawn_aux_threads(spa_t *spa)
 	spa_start_indirect_condensing_thread(spa);
 	spa_start_livelist_destroy_thread(spa);
 	spa_start_livelist_condensing_thread(spa);
+	vdev_zoned_gc_start(spa);
 
 	ASSERT0P(spa->spa_checkpoint_discard_zthr);
 	spa->spa_checkpoint_discard_zthr =
@@ -10524,6 +10529,9 @@ spa_async_suspend(spa_t *spa)
 	zthr_t *ll_condense_thread = spa->spa_livelist_condense_zthr;
 	if (ll_condense_thread != NULL)
 		zthr_cancel(ll_condense_thread);
+
+	if (spa->spa_zoned_gc_zthr != NULL)
+		zthr_cancel(spa->spa_zoned_gc_zthr);
 }
 
 void
@@ -10554,6 +10562,9 @@ spa_async_resume(spa_t *spa)
 	zthr_t *ll_condense_thread = spa->spa_livelist_condense_zthr;
 	if (ll_condense_thread != NULL)
 		zthr_resume(ll_condense_thread);
+
+	if (spa->spa_zoned_gc_zthr != NULL)
+		zthr_resume(spa->spa_zoned_gc_zthr);
 }
 
 static boolean_t

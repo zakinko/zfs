@@ -2790,6 +2790,24 @@ and
 .Cm import .
 This is meant for testing the support, which is not complete.
 .
+.It Sy zfs_zoned_gc_interval Ns = Ns Sy 5 Ns s Pq uint
+How often to look for sequential zones to collect.
+.
+.It Sy zfs_zoned_gc_pct Ns = Ns Sy 50 Ns % Pq uint
+A full sequential zone of a zoned vdev whose freed space reaches this
+percentage of the zone has its remaining blocks rewritten elsewhere, so
+that the zone can be reset.
+Blocks held by a snapshot, deduplicated or cloned are not moved.
+.Sy 0
+turns this off.
+.
+.It Sy zfs_zoned_gc_victims Ns = Ns Sy 4 Pq uint
+Most sequential zones to collect in one pass.
+.
+.It Sy zfs_zoned_max_open Ns = Ns Sy 16 Pq uint
+Most sequential zones of a zoned vdev to have partly written at once.
+A device that reports a lower limit gets that one.
+.
 .It Sy zfs_zil_clean_taskq_maxalloc Ns = Ns Sy 1048576 Pq int
 The maximum number of taskq entries that are allowed to be cached.
 When this limit is exceeded transaction records (itxs)
