@@ -88,6 +88,7 @@ endif
 nobase_dist_datadir_zfs_tests_tests_DATA += \
 	functional/acl/acl.cfg \
 	functional/acl/acl_common.kshlib \
+	functional/acl/aclscope/aclscope.kshlib \
 	functional/alloc_class/alloc_class.cfg \
 	functional/alloc_class/alloc_class.kshlib \
 	functional/anyraid/anyraid_common.kshlib \
@@ -457,6 +458,12 @@ nobase_dist_datadir_zfs_tests_tests_DATA += \
 	functional/idmap_mount/idmap_mount_common.kshlib
 
 nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
+	functional/acl/aclscope/aclscope_001_pos.ksh \
+	functional/acl/aclscope/aclscope_002_pos.ksh \
+	functional/acl/aclscope/aclscope_003_pos.ksh \
+	functional/acl/aclscope/aclscope_004_pos.ksh \
+	functional/acl/aclscope/cleanup.ksh \
+	functional/acl/aclscope/setup.ksh \
 	functional/acl/nfsv4/cleanup.ksh \
 	functional/acl/nfsv4/nfsv4_001_pos.ksh \
 	functional/acl/nfsv4/nfsv4_002_pos.ksh \
