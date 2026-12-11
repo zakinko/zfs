@@ -1,0 +1,156 @@
+name: vdev-shrink
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: 'ZTS tags to run'
+        default: 'vdev_size_limit'
+      module_ref:
+        description: 'Build the code (not the tests) from this commit'
+        default: ''
+      only:
+        description: 'Run only this test of vdev_size_limit'
+        default: ''
+  push:
+    branches: [ 'vdev-shrink-v7' ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.module_ref }}-${{ github.event.inputs.only }}
+  cancel-in-progress: true
+
+jobs:
+  each-commit:
+    strategy:
+      fail-fast: false
+      matrix:
+        back: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Dependencies
+      run: |
+        sudo apt-get update -q
+        .github/workflows/scripts/debian-user-deps.sh \
+          acl attr bc fio ksh libaio-dev libattr1-dev libcurl4-openssl-dev \
+          libelf-dev libffi-dev libudev-dev linux-headers-$(uname -r) \
+          mandoc parted python3 python3-cffi python3-dev \
+          python3-packaging python3-setuptools xxhash
+        sudo modprobe -r zfs 2>/dev/null || true
+        for i in $(find /lib/modules -name zfs -type d); do sudo rm -rf $i; done
+        for i in $(find /lib/modules -name 'zfs.ko*' -o -name 'spl.ko*'); do sudo rm -f $i; done
+    - name: The commit, on its own
+      run: |
+        cp -r .github/vdev-shrink $RUNNER_TEMP/ci
+        git checkout -q HEAD~${{ matrix.back }}
+        git log -1 --format='=== %h %s'
+    - name: Build
+      run: |
+        ./autogen.sh >/dev/null
+        ./configure --enable-debug --prefix=/usr --sysconfdir=/etc \
+          --localstatedir=/var >configure.log
+        make -j$(nproc) -s >build.log 2>&1 || { tail -80 build.log; exit 1; }
+        sudo make -s install >/dev/null
+        sudo ldconfig; sudo depmod
+        sudo modprobe zfs
+        $RUNNER_TEMP/ci/module-check.sh
+    - name: ZTS of the commit
+      run: |
+        sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
+        ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T vdev_size_limit
+
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BASE: d77312f928e722b38e16ad882f312bfee40ddbe2
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Dependencies
+      run: |
+        sudo apt-get update -q
+        .github/workflows/scripts/debian-user-deps.sh \
+          acl attr bc fio ksh libaio-dev libattr1-dev libcurl4-openssl-dev \
+          libelf-dev libffi-dev libudev-dev linux-headers-$(uname -r) \
+          mandoc parted python3 python3-cffi python3-dev \
+          python3-packaging python3-setuptools xxhash gdisk sg3-utils \
+          abigail-tools
+        sudo apt-get install -yq linux-modules-extra-$(uname -r) || true
+        # Make sure nothing but this tree's module can be loaded.
+        sudo modprobe -r zfs 2>/dev/null || true
+        for i in $(find /lib/modules -name zfs -type d); do sudo rm -rf $i; done
+        for i in $(find /lib/modules -name 'zfs.ko*' -o -name 'spl.ko*'); do sudo rm -f $i; done
+        which zpool zfs || true
+    - name: Code from another commit
+      if: github.event.inputs.module_ref != ''
+      run: |
+        git checkout ${{ github.event.inputs.module_ref }} -- . ':!tests' ':!.github'
+        git status --short | head -50
+    - name: Style of the changed files
+      if: github.event.inputs.module_ref == ''
+      run: .github/vdev-shrink/style.sh
+    - name: Build
+      run: |
+        ./autogen.sh >/dev/null
+        ./configure --enable-debug --prefix=/usr --sysconfdir=/etc \
+          --localstatedir=/var >configure.log
+        make -j$(nproc) -s >build.log 2>&1 || { tail -80 build.log; exit 1; }
+        grep -E 'warning:' build.log | head -20 || true
+        sudo make -s install >/dev/null
+        sudo ldconfig; sudo depmod
+        sudo modprobe zfs
+        .github/vdev-shrink/module-check.sh
+    - name: libzfs ABI
+      if: github.event.inputs.module_ref == ''
+      run: |
+        make -s checkabi >abi.log 2>&1 && echo "ABI unchanged" || {
+          tail -30 abi.log; make -s storeabi >/dev/null 2>&1 || true
+          git diff --stat -- lib; }
+    - name: W=1 on the changed kernel files
+      if: github.event.inputs.module_ref == ''
+      run: .github/vdev-shrink/w1.sh
+    - name: Operation procedure
+      if: github.event.inputs.only == ''
+      run: sudo bash .github/vdev-shrink/operation.sh 2>&1 | tee operation.log
+    - name: Shrink of used pools, compared
+      if: github.event.inputs.only == ''
+      run: sudo bash .github/vdev-shrink/move-compare.sh 2>&1 | tee compare.log
+    - name: Depopulation suggestion
+      if: github.event.inputs.module_ref == '' && github.event.inputs.only == ''
+      run: sudo bash .github/vdev-shrink/depop-suggest-test.sh 2>&1 | tee depop-suggest.log
+    - name: Depopulation flow
+      if: github.event.inputs.module_ref == '' && github.event.inputs.only == ''
+      run: sudo bash .github/vdev-shrink/depop.sh 2>&1 | tee depop.log
+    - name: ZTS
+      run: |
+        sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
+        T="${{ github.event.inputs.tests }}"
+        O="${{ github.event.inputs.only }}"
+        if [ -n "$O" ]; then
+          ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts \
+            -t tests/zfs-tests/tests/functional/vdev_size_limit/$O.ksh || rc=$?
+        else
+          ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T ${T:-vdev_size_limit} || rc=$?
+        fi
+        sudo dmesg | tail -40
+        sudo cat /proc/spl/kstat/zfs/dbgmsg | grep -i 'size limit' | tail -40 || true
+        exit ${rc:-0}
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: vdev-shrink
+        path: |
+          /var/tmp/test_results/
+          build.log
+          operation.log
+          depop.log
+          compare.log
+          depop-suggest.log
+          abi.log
+          lib/libzfs/libzfs.abi
+          lib/libzfs_core/libzfs_core.abi
