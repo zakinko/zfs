@@ -5760,9 +5760,11 @@ remap_blkptr_cb(uint64_t inner_offset, vdev_t *vd, uint64_t offset,
 		/*
 		 * At this point we know that we are not handling split
 		 * blocks and we invoke the callback on the previous
-		 * vdev which must be indirect.
+		 * vdev which must be indirect, or shrunk past this offset.
 		 */
-		ASSERT3P(rbca->rbca_remap_vd->vdev_ops, ==, &vdev_indirect_ops);
+		ASSERT(rbca->rbca_remap_vd->vdev_ops == &vdev_indirect_ops ||
+		    vdev_shrunk_offset(rbca->rbca_remap_vd,
+		    rbca->rbca_remap_offset));
 
 		rbca->rbca_cb(rbca->rbca_remap_vd->vdev_id,
 		    rbca->rbca_remap_offset, size, rbca->rbca_cb_arg);
@@ -5869,7 +5871,12 @@ spa_remap_blkptr(spa_t *spa, blkptr_t *bp, spa_remap_cb_t callback, void *arg)
 	uint64_t size = DVA_GET_ASIZE(dva);
 	vdev_t *vd = vdev_lookup_top(spa, DVA_GET_VDEV(dva));
 
-	if (vd->vdev_ops->vdev_op_remap == NULL)
+	/*
+	 * A vdev that has been shrunk maps the offsets it gave up, as an
+	 * indirect vdev maps all of its own.
+	 */
+	if (vd->vdev_ops->vdev_op_remap == NULL &&
+	    !vdev_shrunk_offset(vd, offset))
 		return (B_FALSE);
 
 	rbca.rbca_bp = bp;
@@ -5885,10 +5892,15 @@ spa_remap_blkptr(spa_t *spa, blkptr_t *bp, spa_remap_cb_t callback, void *arg)
 	 * as we go from the one indirect vdev to the next one (either concrete
 	 * or indirect again) in that order.
 	 */
-	vd->vdev_ops->vdev_op_remap(vd, offset, size, remap_blkptr_cb, &rbca);
+	vdev_indirect_ops.vdev_op_remap(vd, offset, size, remap_blkptr_cb,
+	    &rbca);
 
-	/* Check if the DVA wasn't remapped because it is a split block */
-	if (DVA_GET_VDEV(&rbca.rbca_bp->blk_dva[0]) == vd->vdev_id)
+	/*
+	 * Check if the DVA wasn't remapped because it is a split block.  A
+	 * shrunk vdev remaps to itself, so look at the offset too.
+	 */
+	if (DVA_GET_VDEV(&rbca.rbca_bp->blk_dva[0]) == vd->vdev_id &&
+	    DVA_GET_OFFSET(&rbca.rbca_bp->blk_dva[0]) == offset)
 		return (B_FALSE);
 
 	return (B_TRUE);

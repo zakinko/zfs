@@ -376,8 +376,9 @@ spa_vdev_indirect_mark_obsolete(spa_t *spa, uint64_t vdev_id, uint64_t offset,
 	vdev_t *vd = vdev_lookup_top(spa, vdev_id);
 	ASSERT(dmu_tx_is_syncing(tx));
 
-	/* The DMU can only remap indirect vdevs. */
-	ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+	/* The DMU can only remap indirect vdevs, and shrunk offsets. */
+	ASSERT(vd->vdev_ops == &vdev_indirect_ops ||
+	    vdev_shrunk_offset(vd, offset));
 	vdev_indirect_mark_obsolete(vd, offset, size);
 }
 
