@@ -65,6 +65,7 @@ typedef struct vdev_zone_gate {
 	uint64_t	*vzg_next;	/* offset of the next write, per zone */
 	uint8_t		*vzg_broken;	/* zone lost a write, per zone */
 	uint64_t	*vzg_fill;	/* zero up to here first, per zone */
+	uint32_t	*vzg_inflight;	/* issued, not done, per zone */
 } vdev_zone_gate_t;
 
 /*
@@ -188,6 +189,8 @@ vdev_zoned_gate_create(vdev_t *vd)
 	g->vzg_next = vmem_zalloc(g->vzg_nzones * sizeof (uint64_t), KM_SLEEP);
 	g->vzg_broken = vmem_zalloc(g->vzg_nzones, KM_SLEEP);
 	g->vzg_fill = vmem_zalloc(g->vzg_nzones * sizeof (uint64_t), KM_SLEEP);
+	g->vzg_inflight = vmem_zalloc(g->vzg_nzones * sizeof (uint32_t),
+	    KM_SLEEP);
 	for (uint64_t z = 0; z < g->vzg_nzones; z++) {
 		g->vzg_next[z] = (z << vd->vdev_zone_shift) +
 		    vd->vdev_zones[z].vz_wp;
@@ -207,6 +210,7 @@ vdev_zoned_gate_destroy(vdev_t *vd)
 	vmem_free(g->vzg_next, g->vzg_nzones * sizeof (uint64_t));
 	vmem_free(g->vzg_broken, g->vzg_nzones);
 	vmem_free(g->vzg_fill, g->vzg_nzones * sizeof (uint64_t));
+	vmem_free(g->vzg_inflight, g->vzg_nzones * sizeof (uint32_t));
 	mutex_destroy(&g->vzg_lock);
 	kmem_free(g, sizeof (*g));
 	vd->vdev_zgate = NULL;
@@ -677,6 +681,7 @@ vdev_zoned_io_start(zio_t *zio)
 		vdev_zone_wait_t key;
 
 		g->vzg_next[z] = zio->io_offset + zio->io_size;
+		g->vzg_inflight[z]++;
 		zio->io_delay = gethrtime();
 		vd->vdev_ops->vdev_op_io_start(zio);
 
@@ -692,9 +697,13 @@ vdev_zoned_io_start(zio_t *zio)
 	return (B_TRUE);
 }
 
-/* A write to a zoned leaf failed. */
+/*
+ * A write to a zoned leaf is done.  Only the ones issued from
+ * vdev_zoned_io_start() have io_delay set; the others never reached the
+ * device.
+ */
 void
-vdev_zoned_io_error(zio_t *zio)
+vdev_zoned_io_done(zio_t *zio)
 {
 	vdev_t *vd = zio->io_vd;
 	vdev_zone_gate_t *g = vd->vdev_zgate;
@@ -708,8 +717,75 @@ vdev_zoned_io_error(zio_t *zio)
 		return;
 
 	mutex_enter(&g->vzg_lock);
-	vdev_zoned_break(vd, z);
+	if (zio->io_delay != 0) {
+		ASSERT3U(g->vzg_inflight[z], >, 0);
+		g->vzg_inflight[z]--;
+	}
+	if (zio->io_error != 0)
+		vdev_zoned_break(vd, z);
 	mutex_exit(&g->vzg_lock);
+}
+
+/*
+ * Reset the zone under the metaslab at offset of a zoned top-level vdev
+ * on every leaf, so that it can be written from its start again.  Fails
+ * with EBUSY, changing nothing, while a write to it is still waiting or
+ * in flight on any leaf.
+ */
+int
+vdev_zoned_reset(vdev_t *tvd, uint64_t offset)
+{
+	uint64_t nleaves = tvd->vdev_ops->vdev_op_leaf ? 1 :
+	    tvd->vdev_children;
+	int error = 0;
+
+	for (int pass = 0; pass < 2 && error == 0; pass++) {
+		for (uint64_t c = 0; c < nleaves; c++) {
+			vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
+			    tvd->vdev_child[c];
+			vdev_zone_gate_t *g = lvd->vdev_zgate;
+
+			if (g == NULL)
+				continue;
+			uint64_t start = offset + vdev_label_start_size(lvd);
+			uint64_t z = start >> lvd->vdev_zone_shift;
+			if (z >= g->vzg_nzones)
+				continue;
+
+			mutex_enter(&g->vzg_lock);
+			vdev_zone_wait_t key = { .vzw_offset = start }, *w;
+			avl_index_t where;
+			if ((w = avl_find(&g->vzg_pending, &key,
+			    &where)) == NULL) {
+				w = avl_nearest(&g->vzg_pending, where,
+				    AVL_AFTER);
+			}
+			boolean_t busy = (g->vzg_inflight[z] != 0 ||
+			    (w != NULL && w->vzw_offset <
+			    start + (1ULL << lvd->vdev_zone_shift)));
+			if (pass == 0) {
+				mutex_exit(&g->vzg_lock);
+				if (busy)
+					error = SET_ERROR(EBUSY);
+				continue;
+			}
+			ASSERT(!busy);
+			int err = lvd->vdev_ops->vdev_op_zone_reset == NULL ?
+			    0 : lvd->vdev_ops->vdev_op_zone_reset(lvd, start);
+			if (err == 0) {
+				g->vzg_next[z] = start;
+				g->vzg_broken[z] = 0;
+				g->vzg_fill[z] = 0;
+			} else {
+				vdev_dbgmsg(lvd, "zoned: reset of zone %llu "
+				    "failed, error %d", (u_longlong_t)z, err);
+				vdev_zoned_break(lvd, z);
+				error = err;
+			}
+			mutex_exit(&g->vzg_lock);
+		}
+	}
+	return (error);
 }
 
 /*
