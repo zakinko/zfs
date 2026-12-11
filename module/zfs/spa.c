@@ -498,6 +498,14 @@ spa_prop_get_config(spa_t *spa, nvlist_t *nv)
 		    spa_special_embedded_log_class(spa), ZPOOL_MC_PROPS_SELOG,
 		    &size, &alloc, &usable, &used);
 
+		/* Sequential zones count towards the pool, as normal space. */
+		mc = spa_zoned_class(spa);
+		size += metaslab_class_get_space(mc);
+		alloc += metaslab_class_get_alloc(mc);
+		usable += metaslab_class_get_dspace(mc);
+		used += metaslab_class_get_dalloc(mc);
+		mc = spa_normal_class(spa);
+
 		spa_prop_add_list(nv, ZPOOL_PROP_SIZE, NULL, size, src);
 		spa_prop_add_list(nv, ZPOOL_PROP_ALLOCATED, NULL, alloc, src);
 		spa_prop_add_list(nv, ZPOOL_PROP_FREE, NULL,
@@ -1803,6 +1811,7 @@ spa_thread(void *arg)
 #endif
 
 extern metaslab_ops_t *metaslab_allocator(spa_t *spa);
+extern metaslab_ops_t *metaslab_zoned_allocator(void);
 
 /*
  * Activate an uninitialized pool.
@@ -1830,7 +1839,7 @@ spa_activate(spa_t *spa, spa_mode_t mode)
 	spa->spa_dedup_class = metaslab_class_create(spa, "dedup",
 	    msp, B_FALSE);
 	spa->spa_zoned_class = metaslab_class_create(spa, "zoned",
-	    msp, B_FALSE);
+	    metaslab_zoned_allocator(), B_FALSE);
 
 	/* Try to create a covering process */
 	mutex_enter(&spa->spa_proc_lock);

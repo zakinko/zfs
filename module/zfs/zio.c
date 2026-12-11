@@ -28,6 +28,7 @@
 #include <sys/txg.h>
 #include <sys/spa_impl.h>
 #include <sys/vdev_impl.h>
+#include <sys/vdev_zoned.h>
 #include <sys/vdev_raidz.h>
 #include <sys/vdev_trim.h>
 #include <sys/zio_impl.h>
@@ -2145,7 +2146,8 @@ zio_write_compress(zio_t *zio)
 	 */
 	if (!BP_IS_HOLE(bp) && BP_GET_BIRTH(bp) == zio->io_txg &&
 	    BP_GET_PSIZE(bp) == psize &&
-	    pass >= zfs_sync_pass_rewrite) {
+	    pass >= zfs_sync_pass_rewrite &&
+	    !vdev_zoned_bp_seq(spa, bp)) {
 		VERIFY3U(psize, !=, 0);
 		enum zio_stage gang_stages = zio->io_pipeline & ZIO_GANG_STAGES;
 
@@ -5299,6 +5301,10 @@ zio_vdev_io_start(zio_t *zio)
 	    zio->io_type == ZIO_TYPE_WRITE ||
 	    zio->io_type == ZIO_TYPE_TRIM)) {
 
+		/* Sequential zones are written in order, not queued. */
+		if (vdev_zoned_io_start(zio))
+			return (NULL);
+
 		if ((zio = vdev_queue_io(zio)) == NULL)
 			return (NULL);
 
@@ -5363,6 +5369,9 @@ zio_vdev_io_done(zio_t *zio)
 
 		if (zio_injection_enabled && zio->io_error == 0)
 			zio->io_error = zio_handle_label_injection(zio, EIO);
+
+		if (zio->io_error != 0)
+			vdev_zoned_io_error(zio);
 
 		if (zio->io_error && zio->io_type != ZIO_TYPE_FLUSH &&
 		    zio->io_type != ZIO_TYPE_TRIM) {
