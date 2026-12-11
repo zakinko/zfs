@@ -261,6 +261,8 @@ ov() { OVDIR=$1 python3 $P/testserver.py --secure --maketree --uid 5003 --gid 50
 echo "== auth.unix.ip and exports before pynfs"
 cat /proc/net/rpc/auth.unix.ip/content
 exportfs -v
+cat /proc/fs/nfsd/exports
+ps -e -o pid,args | grep -E '[r]pc\.|[n]fsd'
 r=$(ov afs/o); echo "$r"
 case "$r" in *NFS4_OK*) echo "FAIL: owner passed under aclscope=directory";;
 *NFS4ERR_ACCESS*) echo "PASS: owner refused under aclscope=directory";;
