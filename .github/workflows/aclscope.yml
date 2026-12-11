@@ -1,0 +1,80 @@
+name: aclscope
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [afs-mode-v2]
+
+concurrency:
+  group: aclscope-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  freebsd:
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [before, after, bench]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Put master's code under the new tests
+        if: matrix.what == 'before'
+        run: .github/workflows/scripts/aclscope-before.sh
+      - name: Start FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          sync: rsync
+          copyback: false
+          nat: |
+            "2049": "2049"
+      - name: Build and load
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-build.sh ${{ matrix.what }}
+      - name: ZTS
+        if: matrix.what != 'bench'
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-zts.sh ${{ matrix.what }}
+      - name: Bench
+        if: matrix.what == 'bench'
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-bench.sh
+      - name: NFS server
+        if: matrix.what == 'after'
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-nfs-server.sh
+      - name: NFS client
+        if: matrix.what == 'after'
+        run: bash .github/workflows/scripts/aclscope-nfs-client.sh
+      - name: Collect
+        if: always()
+        shell: freebsd {0}
+        run: |
+          mkdir -p /root/out
+          cp -R /var/tmp/aclscope-out/. /root/out/ 2>/dev/null || true
+          ls -l /root/out
+      - name: Fetch results
+        if: always()
+        run: |
+          mkdir -p out
+          scp -r freebsd:/root/out/. out/ || true
+          cp -R /tmp/aclscope-client/. out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aclscope-${{ matrix.what }}
+          path: out
