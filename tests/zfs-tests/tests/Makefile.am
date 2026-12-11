@@ -2635,6 +2635,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/vdev_size_limit/vdev_size_limit_move_mirror.ksh \
 	functional/vdev_size_limit/vdev_size_limit_move_nospace.ksh \
 	functional/vdev_size_limit/vdev_size_limit_move_raidz.ksh \
+	functional/vdev_size_limit/vdev_size_limit_move_remap.ksh \
 	functional/vdev_size_limit/vdev_size_limit_neg.ksh \
 	functional/vdev_size_limit/vdev_size_limit_raidz.ksh \
 	functional/vdev_size_limit/vdev_size_limit_replace.ksh \
