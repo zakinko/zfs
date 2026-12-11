@@ -113,6 +113,7 @@ jobs:
       - name: The SETATTR after an EXCLUSIVE create, by hand
         timeout-minutes: 10
         run: |
+          set -o pipefail
           F=$RUNNER_TEMP/flags
           sudo python3 .github/ci/v3/v3excl.py 127.0.0.1 /run/zv3/tank/s v3or-raw v3st-raw \
               --restart "rm -f $F/restarted; : > $F/restart; for i in \$(seq 60); do [ -e $F/restarted ] && exit 0; sleep 1; done; exit 1" \
