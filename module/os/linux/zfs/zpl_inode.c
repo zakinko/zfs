@@ -791,6 +791,13 @@ zpl_permission(struct inode *ip, int mask)
 		need = (mask & MAY_WRITE_ACL) ? ACE_WRITE_ACL :
 		    (mask & MAY_WRITE_OWNER) ? ACE_WRITE_OWNER :
 		    ACE_WRITE_ATTRIBUTES;
+		/*
+		 * The VFS asks MAY_WRITE_ACL for a chmod only.  Under
+		 * aclscope=directory the mode is an attribute like the
+		 * others; see zfs_setattr().
+		 */
+		if (need == ACE_WRITE_ACL && ZFS_ACLSCOPE_DIR(zfsvfs))
+			need = ACE_WRITE_ATTRIBUTES;
 		crhold(cr);
 		cookie = spl_fstrans_mark();
 		if ((error = zpl_enter_verify_zp(zfsvfs, zp, FTAG)) == 0) {
@@ -818,13 +825,29 @@ zpl_permission(struct inode *ip, int mask)
 		need |= ((mask & MAY_APPEND) && S_ISREG(ip->i_mode)) ?
 		    ACE_APPEND_DATA : ACE_WRITE_DATA;
 
-	if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
-	    (zp->z_pflags & ZFS_ACL_TRIVIAL) || (need == 0 && !dirw))
-		return (zpl_generic_permission((zidmap_t *)idmap, ip, mask));
+	/*
+	 * Under aclscope=directory neither the mode nor, for a file, its own
+	 * ACL decides, so the shortcuts below do not apply, except that
+	 * ZFS_NO_EXECS_DENIED on a directory needs everyone@ to allow
+	 * execute.  The owner's rights that generic_permission() would give
+	 * are not there to give.
+	 */
+	if (ZFS_ACLSCOPE_DIR(zfsvfs)) {
+		if (need == 0 && !dirw)
+			return (0);
+		if (need == ACE_EXECUTE && !dirw && S_ISDIR(ip->i_mode) &&
+		    (zp->z_pflags & ZFS_NO_EXECS_DENIED))
+			return (0);
+	} else {
+		if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
+		    (zp->z_pflags & ZFS_ACL_TRIVIAL) || (need == 0 && !dirw))
+			return (zpl_generic_permission((zidmap_t *)idmap, ip,
+			    mask));
 
-	if (need == ACE_EXECUTE && !dirw &&
-	    (zp->z_pflags & ZFS_NO_EXECS_DENIED))
-		return (0);
+		if (need == ACE_EXECUTE && !dirw &&
+		    (zp->z_pflags & ZFS_NO_EXECS_DENIED))
+			return (0);
+	}
 
 	if (mask & MAY_NOT_BLOCK)
 		return (-ECHILD);

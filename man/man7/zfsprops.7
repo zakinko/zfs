@@ -754,8 +754,9 @@ and
 entries grant and deny nothing, and only a privileged user may set the
 set user ID or set group ID bits.
 This value is supported on
-.Fx
-only.
+.Fx ,
+and on Linux with
+.Sy acltype Ns = Ns Sy nfsv4 .
 .El
 .It Sy acltype Ns = Ns Sy off Ns | Ns Sy nfsv4 Ns | Ns Sy posix
 Controls whether ACLs are enabled and if so what type of ACL to use.
