@@ -268,6 +268,12 @@ zfs_prop_init(void)
 		{ NULL }
 	};
 
+	static const zprop_index_t acl_scope_table[] = {
+		{ "file",	ZFS_ACLSCOPE_FILE },
+		{ "directory",	ZFS_ACLSCOPE_DIRECTORY },
+		{ NULL }
+	};
+
 	static const zprop_index_t case_table[] = {
 		{ "sensitive",		ZFS_CASE_SENSITIVE },
 		{ "insensitive",	ZFS_CASE_INSENSITIVE },
@@ -437,6 +443,9 @@ zfs_prop_init(void)
 	    PROP_INHERIT, ZFS_TYPE_FILESYSTEM,
 	    "discard | groupmask | passthrough | restricted", "ACLMODE",
 	    acl_mode_table, sfeatures);
+	zprop_register_index(ZFS_PROP_ACLSCOPE, "aclscope", ZFS_ACLSCOPE_FILE,
+	    PROP_INHERIT, ZFS_TYPE_FILESYSTEM, "file | directory", "ACLSCOPE",
+	    acl_scope_table, sfeatures);
 	zprop_register_index(ZFS_PROP_ACLTYPE, "acltype",
 #ifdef __linux__
 	    /* Linux doesn't natively support ZFS's NFSv4-style ACLs. */

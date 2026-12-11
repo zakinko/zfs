@@ -195,6 +195,16 @@ typedef struct zfs_acl_ids {
 /* aclmode only: draft-ietf-nfsv4-acls-update-06 10.7.1, ACC4BN_SMFULL */
 #define	ZFS_ACL_FULL		6
 
+/*
+ * aclscope: where the ACL that decides access to a file lives.
+ * With ZFS_ACLSCOPE_DIRECTORY only directories carry ACLs that count;
+ * a file is judged by what it would inherit from its directory now,
+ * the mode takes no part in access, and the owner has no implicit
+ * rights.  This is how AFS evaluates its per-directory ACLs.
+ */
+#define	ZFS_ACLSCOPE_FILE	0
+#define	ZFS_ACLSCOPE_DIRECTORY	1
+
 struct znode;
 struct zfsvfs;
 
