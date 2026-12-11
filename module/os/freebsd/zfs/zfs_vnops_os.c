@@ -2592,7 +2592,17 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 		if (XVA_ISSET_REQ(xvap, XAT_NODUMP)) {
 			if (xoap->xoa_nodump !=
 			    ((zp->z_pflags & ZFS_NODUMP) != 0)) {
-				need_policy = TRUE;
+				/*
+				 * Under aclscope=directory nodump is the
+				 * caller's to set where the directory gives
+				 * write_attributes, as the other attributes
+				 * are, rather than the policy check's.
+				 */
+				if (zfsvfs->z_acl_scope !=
+				    ZFS_ACLSCOPE_DIRECTORY ||
+				    zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0,
+				    skipaclchk, cr) != 0)
+					need_policy = TRUE;
 			} else {
 				XVA_CLR_REQ(xvap, XAT_NODUMP);
 				XVA_SET_REQ(&tmpxvattr, XAT_NODUMP);
