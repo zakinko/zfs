@@ -39,6 +39,7 @@
 #include <sys/vdev_initialize.h>
 #include <sys/vdev_trim.h>
 #include <sys/spa_log_spacemap.h>
+#include <sys/vdev_raidz.h>
 #include <sys/trace_zfs.h>
 
 /*
@@ -170,6 +171,8 @@ static int zfs_removal_suspend_progress = 0;
 
 static __attribute__((noreturn)) void spa_vdev_remove_thread(void *arg);
 static int spa_vdev_remove_cancel_impl(spa_t *spa);
+static void vdev_shrink_complete(spa_t *spa);
+static void vdev_mapping_sync(void *arg, dmu_tx_t *tx);
 
 static void
 spa_sync_removing_state(spa_t *spa, dmu_tx_t *tx)
@@ -359,6 +362,8 @@ spa_vdev_alloc(spa_t *spa, uint64_t guid)
 	return (error);
 }
 
+static spa_vdev_removal_t *spa_vdev_removal_create(vdev_t *vd);
+
 /*
  * Return B_TRUE if the metaslab holds nothing, synced or in flight, so
  * that it can be given up.  The caller holds SCL_ALL, which keeps
@@ -444,6 +449,183 @@ vdev_size_limit_sync(void *arg, dmu_tx_t *tx)
 }
 
 /*
+ * Give up the metaslabs of a top-level vdev from "newc" on, and set its
+ * asize to "asize".  The caller holds SCL_ALL, and syncs the returned
+ * argument with vdev_size_limit_sync() to free their space maps.
+ */
+static vdev_size_limit_arg_t *
+vdev_size_limit_trim(vdev_t *vd, uint64_t newc, uint64_t asize)
+{
+	uint64_t oldc = vd->vdev_ms_count;
+
+	ASSERT3U(spa_config_held(vd->vdev_spa, SCL_ALL, RW_WRITER), ==,
+	    SCL_ALL);
+	ASSERT3U(newc, <, oldc);
+
+	vdev_size_limit_arg_t *vsla = kmem_zalloc(sizeof (*vsla), KM_SLEEP);
+	vsla->vsla_vdev_id = vd->vdev_id;
+	vsla->vsla_first = newc;
+	vsla->vsla_count = oldc - newc;
+	vsla->vsla_smobj = kmem_zalloc(vsla->vsla_count * sizeof (uint64_t),
+	    KM_SLEEP);
+
+	for (uint64_t m = newc; m < oldc; m++) {
+		metaslab_t *msp = vd->vdev_ms[m];
+
+		if (msp->ms_sm != NULL) {
+			vsla->vsla_smobj[m - newc] =
+			    space_map_object(msp->ms_sm);
+		}
+		metaslab_fini(msp);
+		vd->vdev_ms[m] = NULL;
+	}
+
+	metaslab_t **mspp = vmem_zalloc(newc * sizeof (*mspp), KM_SLEEP);
+	memcpy(mspp, vd->vdev_ms, newc * sizeof (*mspp));
+	vmem_free(vd->vdev_ms, oldc * sizeof (*mspp));
+	vd->vdev_ms = mspp;
+	vd->vdev_ms_count = newc;
+	vd->vdev_asize = asize;
+	vdev_set_min_asize(vd);
+	vdev_config_dirty(vd);
+
+	vdev_dbgmsg(vd, "size limit %llu: gave up metaslabs %llu-%llu",
+	    (u_longlong_t)asize, (u_longlong_t)newc,
+	    (u_longlong_t)(oldc - 1));
+
+	return (vsla);
+}
+
+/*
+ * Can the blocks past this vdev's size_limit be moved, so that the
+ * metaslabs that hold them can be given up?  They are copied the way
+ * device removal copies a vdev, and read through an indirect mapping
+ * from then on (see vdev_shrunk_offset()).
+ */
+static int
+vdev_shrink_check(vdev_t *vd)
+{
+	spa_t *spa = vd->vdev_spa;
+
+	if (!spa_feature_is_enabled(spa, SPA_FEATURE_VDEV_SHRINK))
+		return (SET_ERROR(ENOTSUP));
+	/*
+	 * The offset of an I/O to a leaf is shifted past the label area,
+	 * so a leaf that is also a top-level vdev could not tell a remapped
+	 * offset from one that is not.  Only mirror and raidz are moved.
+	 */
+	if (vd->vdev_ops != &vdev_mirror_ops &&
+	    vd->vdev_ops != &vdev_raidz_ops)
+		return (SET_ERROR(ENOTSUP));
+	/* The mapping only grows upwards; it can be made only once. */
+	if (vd->vdev_shrink_offset != 0 ||
+	    vd->vdev_indirect_config.vic_mapping_object != 0)
+		return (SET_ERROR(ENOTSUP));
+	if (spa->spa_vdev_removal != NULL)
+		return (SET_ERROR(EBUSY));
+	/* The block reference table is sized from vdev_asize. */
+	if (spa_feature_is_active(spa, SPA_FEATURE_BLOCK_CLONING))
+		return (SET_ERROR(ENOTSUP));
+	/* Copies are written to every child; none may be missing. */
+	if (vd->vdev_state != VDEV_STATE_HEALTHY)
+		return (SET_ERROR(EBUSY));
+	if (vd->vdev_ops == &vdev_raidz_ops) {
+		vdev_raidz_t *vdrz = vd->vdev_tsd;
+
+		/* The logical width would depend on the birth txg. */
+		if (vd->vdev_rz_expanding ||
+		    vdrz->vd_original_width != vd->vdev_children)
+			return (SET_ERROR(ENOTSUP));
+	} else if (spa->spa_max_ashift != spa->spa_min_ashift) {
+		/* spa_vdev_copy_segment() cannot pad an allocation. */
+		return (SET_ERROR(ENOTSUP));
+	}
+	return (0);
+}
+
+/*
+ * Start moving the blocks past a vdev's size_limit, as
+ * vdev_remove_initiate_sync() starts the evacuation of a whole vdev.
+ * The vdev stays concrete and keeps allocating below the limit.
+ */
+static void
+vdev_shrink_initiate_sync(void *arg, dmu_tx_t *tx)
+{
+	int vdev_id = (uintptr_t)arg;
+	spa_t *spa = dmu_tx_pool(tx)->dp_spa;
+	vdev_t *vd = vdev_lookup_top(spa, vdev_id);
+	vdev_indirect_config_t *vic = &vd->vdev_indirect_config;
+	objset_t *mos = spa->spa_meta_objset;
+	uint64_t start = P2ALIGN_TYPED(vd->vdev_size_limit,
+	    1ULL << vd->vdev_ms_shift, uint64_t);
+
+	if (spa->spa_vdev_removal != NULL || start == 0 ||
+	    vic->vic_mapping_object != 0)
+		return;
+
+	spa_vdev_removal_t *svr = spa_vdev_removal_create(vd);
+	svr->svr_shrink_start = start;
+	svr->svr_shrink_next = 0;
+
+	spa_feature_incr(spa, SPA_FEATURE_DEVICE_REMOVAL, tx);
+	spa_feature_incr(spa, SPA_FEATURE_VDEV_SHRINK, tx);
+	VERIFY0(zap_update(mos, vd->vdev_top_zap, VDEV_TOP_ZAP_SHRINK_START,
+	    sizeof (start), 1, &start, tx));
+
+	vic->vic_mapping_object = vdev_indirect_mapping_alloc(mos, tx);
+	vd->vdev_indirect_mapping =
+	    vdev_indirect_mapping_open(mos, vic->vic_mapping_object);
+	vic->vic_births_object = vdev_indirect_births_alloc(mos, tx);
+	vd->vdev_indirect_births =
+	    vdev_indirect_births_open(mos, vic->vic_births_object);
+	spa->spa_removing_phys.sr_removing_vdev = vd->vdev_id;
+	spa->spa_removing_phys.sr_start_time = gethrestime_sec();
+	spa->spa_removing_phys.sr_end_time = 0;
+	spa->spa_removing_phys.sr_state = DSS_SCANNING;
+	spa->spa_removing_phys.sr_to_copy = 0;
+	spa->spa_removing_phys.sr_copied = 0;
+
+	for (uint64_t i = start >> vd->vdev_ms_shift;
+	    i < vd->vdev_ms_count; i++) {
+		metaslab_t *ms = vd->vdev_ms[i];
+		if (ms->ms_sm == NULL)
+			continue;
+		spa->spa_removing_phys.sr_to_copy +=
+		    metaslab_allocated_space(ms);
+		spa->spa_removing_phys.sr_to_copy -=
+		    zfs_range_tree_space(ms->ms_freeing);
+	}
+
+	spa_sync_removing_state(spa, tx);
+
+	/* See vdev_remove_initiate_sync(). */
+	dmu_object_info_t doi;
+	VERIFY0(dmu_object_info(mos, DMU_POOL_DIRECTORY_OBJECT, &doi));
+	for (uint64_t offset = 0; offset < doi.doi_max_offset; ) {
+		dmu_buf_t *dbuf;
+		VERIFY0(dmu_buf_hold(mos, DMU_POOL_DIRECTORY_OBJECT,
+		    offset, FTAG, &dbuf, 0));
+		dmu_buf_will_dirty(dbuf, tx);
+		offset += dbuf->db_size;
+		dmu_buf_rele(dbuf, FTAG);
+	}
+
+	vdev_config_dirty(vd);
+
+	zfs_dbgmsg("starting shrink of vdev %llu from %llu in txg %llu "
+	    "im_obj=%llu", (u_longlong_t)vd->vdev_id, (u_longlong_t)start,
+	    (u_longlong_t)dmu_tx_get_txg(tx),
+	    (u_longlong_t)vic->vic_mapping_object);
+	spa_history_log_internal(spa, "vdev shrink started", tx,
+	    "%s vdev %llu from %llu", spa_name(spa),
+	    (u_longlong_t)vd->vdev_id, (u_longlong_t)start);
+
+	spa->spa_vdev_removal = svr;
+	svr->svr_thread = thread_create(NULL, 0,
+	    spa_vdev_remove_thread, spa, 0, &p0, TS_RUN, minclsyspri);
+}
+
+/*
  * Stop allocating past "limit" bytes on a top-level vdev, and once the
  * metaslabs that lie past it are empty, give them up: the vdev's asize
  * drops to the limit, and so does the size a replacing or attaching
@@ -477,6 +659,11 @@ spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
 	    vd->vdev_ops == &vdev_anyraid_ops)
 		error = SET_ERROR(ZFS_ERR_VDEV_NOTSUP);
 	else if (vd->vdev_removing || vd->vdev_rz_expanding)
+		error = SET_ERROR(EBUSY);
+	else if (spa->spa_vdev_removal != NULL &&
+	    spa->spa_vdev_removal->svr_vdev_id == vd->vdev_id &&
+	    limit != vd->vdev_size_limit)
+		/* The copy relies on nothing new going past the limit. */
 		error = SET_ERROR(EBUSY);
 	else if (spa_has_checkpoint(spa))
 		error = SET_ERROR(ZFS_ERR_CHECKPOINT_EXISTS);
@@ -529,44 +716,27 @@ spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
 	uint64_t oldc = vd->vdev_ms_count;
 	for (uint64_t m = newc; m < oldc; m++) {
 		if (!vdev_size_limit_ms_empty(vd->vdev_ms[m])) {
+			/*
+			 * Move what is left past the limit, if this pool and
+			 * vdev can; otherwise wait for it to be freed.
+			 */
+			error = vdev_shrink_check(vd);
+			if (error == 0) {
+				dmu_tx_t *tx = dmu_tx_create_assigned(
+				    spa->spa_dsl_pool, txg);
+				dsl_sync_task_nowait(spa->spa_dsl_pool,
+				    vdev_shrink_initiate_sync,
+				    (void *)(uintptr_t)vd->vdev_id, tx);
+				dmu_tx_commit(tx);
+			}
 			vdev_dbgmsg(vd, "size limit %llu: metaslab %llu is "
-			    "not empty yet", (u_longlong_t)limit,
-			    (u_longlong_t)m);
+			    "not empty yet, moving its blocks: %d",
+			    (u_longlong_t)limit, (u_longlong_t)m, error);
 			return (spa_vdev_exit(spa, NULL, txg, 0));
 		}
 	}
 
-	vdev_size_limit_arg_t *vsla = kmem_zalloc(sizeof (*vsla), KM_SLEEP);
-	vsla->vsla_vdev_id = vd->vdev_id;
-	vsla->vsla_first = newc;
-	vsla->vsla_count = oldc - newc;
-	vsla->vsla_smobj = kmem_zalloc(vsla->vsla_count * sizeof (uint64_t),
-	    KM_SLEEP);
-
-	for (uint64_t m = newc; m < oldc; m++) {
-		metaslab_t *msp = vd->vdev_ms[m];
-
-		if (msp->ms_sm != NULL) {
-			vsla->vsla_smobj[m - newc] =
-			    space_map_object(msp->ms_sm);
-		}
-		metaslab_fini(msp);
-		vd->vdev_ms[m] = NULL;
-	}
-
-	metaslab_t **mspp = vmem_zalloc(newc * sizeof (*mspp), KM_SLEEP);
-	memcpy(mspp, vd->vdev_ms, newc * sizeof (*mspp));
-	vmem_free(vd->vdev_ms, oldc * sizeof (*mspp));
-	vd->vdev_ms = mspp;
-	vd->vdev_ms_count = newc;
-	vd->vdev_asize = limit;
-	vdev_set_min_asize(vd);
-	vdev_config_dirty(vd);
-
-	vdev_dbgmsg(vd, "size limit %llu: gave up metaslabs %llu-%llu",
-	    (u_longlong_t)limit, (u_longlong_t)newc,
-	    (u_longlong_t)(oldc - 1));
-
+	vdev_size_limit_arg_t *vsla = vdev_size_limit_trim(vd, newc, limit);
 	dmu_tx_t *tx = dmu_tx_create_assigned(spa->spa_dsl_pool, txg);
 	dsl_sync_task_nowait(spa->spa_dsl_pool, vdev_size_limit_sync, vsla,
 	    tx);
@@ -828,7 +998,17 @@ spa_remove_init(spa_t *spa)
 		ASSERT(vdev_is_concrete(vd));
 		spa_vdev_removal_t *svr = spa_vdev_removal_create(vd);
 		ASSERT3U(svr->svr_vdev_id, ==, vd->vdev_id);
-		ASSERT(vd->vdev_removing);
+		if (!vd->vdev_removing) {
+			/* A shrink, see vdev_shrink_initiate_sync(). */
+			error = zap_lookup(spa->spa_meta_objset,
+			    vd->vdev_top_zap, VDEV_TOP_ZAP_SHRINK_START,
+			    sizeof (uint64_t), 1, &svr->svr_shrink_start);
+			if (error != 0) {
+				spa_vdev_removal_destroy(svr);
+				spa_config_exit(spa, SCL_STATE, FTAG);
+				return (error);
+			}
+		}
 
 		vd->vdev_indirect_mapping = vdev_indirect_mapping_open(
 		    spa->spa_meta_objset, vic->vic_mapping_object);
@@ -838,6 +1018,28 @@ spa_remove_init(spa_t *spa)
 
 		spa->spa_vdev_removal = svr;
 	}
+
+	/*
+	 * Vdevs that were shrunk read the blocks they moved through their
+	 * mapping.  It was written after they stopped allocating past the
+	 * limit, so it can be read before the older mappings below.
+	 */
+	spa_config_enter(spa, SCL_STATE, FTAG, RW_READER);
+	vdev_t *rvd = spa->spa_root_vdev;
+	for (uint64_t c = 0; c < rvd->vdev_children; c++) {
+		vdev_t *vd = rvd->vdev_child[c];
+		vdev_indirect_config_t *vic = &vd->vdev_indirect_config;
+
+		if (vd->vdev_shrink_offset == 0 ||
+		    vd->vdev_indirect_mapping != NULL)
+			continue;
+		ASSERT(vdev_is_concrete(vd));
+		vd->vdev_indirect_mapping = vdev_indirect_mapping_open(
+		    spa->spa_meta_objset, vic->vic_mapping_object);
+		vd->vdev_indirect_births = vdev_indirect_births_open(
+		    spa->spa_meta_objset, vic->vic_births_object);
+	}
+	spa_config_exit(spa, SCL_STATE, FTAG);
 
 	spa_config_enter(spa, SCL_STATE, FTAG, RW_READER);
 	uint64_t indirect_vdev_id =
@@ -1092,7 +1294,7 @@ spa_finish_removal(spa_t *spa, dsl_scan_state_t state, dmu_tx_t *tx)
 
 	ASSERT(state == DSS_FINISHED || state == DSS_CANCELED);
 
-	if (state == DSS_FINISHED) {
+	if (state == DSS_FINISHED && svr->svr_shrink_start == 0) {
 		spa_removing_phys_t *srp = &spa->spa_removing_phys;
 		vdev_t *vd = vdev_lookup_top(spa, svr->svr_vdev_id);
 		vdev_indirect_config_t *vic = &vd->vdev_indirect_config;
@@ -1123,7 +1325,8 @@ static void
 free_mapped_segment_cb(void *arg, uint64_t offset, uint64_t size)
 {
 	vdev_t *vd = arg;
-	vdev_indirect_mark_obsolete(vd, offset, size);
+	if (vd->vdev_removing)
+		vdev_indirect_mark_obsolete(vd, offset, size);
 	boolean_t checkpoint = B_FALSE;
 	vdev_indirect_ops.vdev_op_remap(vd, offset, size,
 	    metaslab_free_impl_cb, &checkpoint);
@@ -1620,6 +1823,11 @@ vdev_remove_complete(spa_t *spa)
 {
 	uint64_t txg;
 
+	if (spa->spa_vdev_removal->svr_shrink_start != 0) {
+		vdev_shrink_complete(spa);
+		return;
+	}
+
 	/*
 	 * Wait for any deferred frees to be synced before we call
 	 * vdev_metaslab_fini()
@@ -1695,6 +1903,330 @@ vdev_remove_complete(spa_t *spa)
 
 	if (ev != NULL)
 		spa_event_post(ev);
+}
+
+static void
+vdev_shrink_complete_sync(void *arg, dmu_tx_t *tx)
+{
+	spa_t *spa = dmu_tx_pool(tx)->dp_spa;
+
+	vdev_size_limit_sync(arg, tx);
+	spa_finish_removal(spa, DSS_FINISHED, tx);
+}
+
+/*
+ * All the blocks past the limit have been copied and their mapping is on
+ * disk.  Give up the metaslabs that held them, and from now on read and
+ * free those offsets through the mapping.
+ */
+static void
+vdev_shrink_complete(spa_t *spa)
+{
+	spa_vdev_removal_t *svr = spa->spa_vdev_removal;
+	uint64_t txg;
+	vdev_t *vd;
+
+	for (int tries = 0; ; tries++) {
+		txg_wait_synced(spa->spa_dsl_pool, 0);
+		txg = spa_vdev_enter(spa);
+		vd = vdev_lookup_top(spa, svr->svr_vdev_id);
+
+		boolean_t dirty = B_FALSE;
+		for (uint64_t m = svr->svr_shrink_start >> vd->vdev_ms_shift;
+		    m < vd->vdev_ms_count && !dirty; m++) {
+			for (int t = 0; t < TXG_SIZE; t++) {
+				if (txg_list_member(&vd->vdev_ms_list,
+				    vd->vdev_ms[m], t))
+					dirty = B_TRUE;
+			}
+		}
+		if (!dirty || tries >= 100)
+			break;
+		(void) spa_vdev_exit(spa, NULL, txg, 0);
+	}
+
+	uint64_t newc = svr->svr_shrink_start >> vd->vdev_ms_shift;
+	uint64_t old_asize = vd->vdev_asize;
+	uint64_t asize = MAX(MIN(vd->vdev_size_limit, old_asize),
+	    svr->svr_shrink_start);
+
+	vdev_size_limit_arg_t *vsla = vdev_size_limit_trim(vd, newc, asize);
+	vd->vdev_shrink_offset = svr->svr_shrink_start;
+	vd->vdev_shrink_asize = old_asize;
+	vdev_config_dirty(vd);
+
+	zfs_dbgmsg("finishing shrink of vdev %llu at %llu in txg %llu",
+	    (u_longlong_t)vd->vdev_id, (u_longlong_t)vd->vdev_shrink_offset,
+	    (u_longlong_t)txg);
+
+	mutex_enter(&svr->svr_lock);
+	svr->svr_thread = NULL;
+	cv_broadcast(&svr->svr_cv);
+	mutex_exit(&svr->svr_lock);
+
+	/* After this, we can not use svr. */
+	dmu_tx_t *tx = dmu_tx_create_assigned(spa->spa_dsl_pool, txg);
+	dsl_sync_task_nowait(spa->spa_dsl_pool, vdev_shrink_complete_sync,
+	    vsla, tx);
+	dmu_tx_commit(tx);
+
+	(void) spa_vdev_exit(spa, NULL, txg, 0);
+}
+
+static uint64_t
+vdev_shrink_gcd(uint64_t a, uint64_t b)
+{
+	while (b != 0) {
+		uint64_t t = a % b;
+		a = b;
+		b = t;
+	}
+	return (a);
+}
+
+/*
+ * A raidz block is laid out by its offset: the column it starts in is
+ * the offset in sectors modulo the number of children, and raidz1 swaps
+ * its parity and first data column when bit 20 of the offset is set
+ * (see vdev_raidz_map_alloc()).  Moved by a multiple of the returned
+ * unit, a block keeps its layout, and a raw copy of every child is a
+ * copy of the block.
+ */
+static uint64_t
+vdev_shrink_raidz_unit(vdev_t *vd)
+{
+	uint64_t row = vd->vdev_children << vd->vdev_ashift;
+	uint64_t swap = (vdev_get_nparity(vd) == 1) ? (2ULL << 20) : row;
+
+	return (row / vdev_shrink_gcd(row, swap) * swap);
+}
+
+/*
+ * Find a free range of "len" bytes below the shrink start whose offset
+ * is congruent to "phase" modulo "unit".
+ */
+static uint64_t
+vdev_shrink_find_dest(vdev_t *vd, uint64_t end, uint64_t phase,
+    uint64_t unit, uint64_t len)
+{
+	for (uint64_t m = 0; m < (end >> vd->vdev_ms_shift); m++) {
+		metaslab_t *msp = vd->vdev_ms[m];
+
+		mutex_enter(&msp->ms_lock);
+		if (!msp->ms_loaded && metaslab_load(msp) != 0) {
+			mutex_exit(&msp->ms_lock);
+			continue;
+		}
+		zfs_range_tree_t *rt = msp->ms_allocatable;
+		zfs_btree_index_t where;
+		for (zfs_range_seg_t *rs = zfs_btree_first(&rt->rt_root,
+		    &where); rs != NULL;
+		    rs = zfs_btree_next(&rt->rt_root, &where, &where)) {
+			uint64_t a = zfs_rs_get_start(rs, rt);
+			uint64_t b = zfs_rs_get_end(rs, rt);
+			uint64_t x = a + (phase + unit - a % unit) % unit;
+
+			if (x + len <= b) {
+				mutex_exit(&msp->ms_lock);
+				return (x);
+			}
+		}
+		mutex_exit(&msp->ms_lock);
+	}
+	return (UINT64_MAX);
+}
+
+/*
+ * Copy the next run of allocated space past the shrink start of a raidz
+ * vdev.  The run is widened to whole rows and joined with the runs that
+ * share its rows, so that no block is split between two mapping entries
+ * (a raidz block cannot be read in parts).  It is copied, child by child,
+ * to a place on the same vdev at a multiple of vdev_shrink_raidz_unit()
+ * away.  Returns ENOSPC if there is no such place.
+ */
+static int
+vdev_shrink_copy_raidz(vdev_t *vd, spa_vdev_removal_t *svr,
+    vdev_copy_arg_t *vca, dmu_tx_t *tx)
+{
+	spa_t *spa = vd->vdev_spa;
+	uint64_t txg = dmu_tx_get_txg(tx);
+	uint64_t ashift = vd->vdev_ashift;
+	uint64_t children = vd->vdev_children;
+	uint64_t row = children << ashift;
+	uint64_t unit = vdev_shrink_raidz_unit(vd);
+
+	/* Find the extent, without taking it yet. */
+	mutex_enter(&svr->svr_lock);
+	zfs_range_tree_t *rt = svr->svr_allocd_segs;
+	zfs_range_seg_t *rs = zfs_range_tree_first(rt);
+	if (rs == NULL) {
+		mutex_exit(&svr->svr_lock);
+		return (0);
+	}
+	uint64_t start = MAX(zfs_rs_get_start(rs, rt) / row * row,
+	    svr->svr_shrink_next);
+	uint64_t end = roundup(zfs_rs_get_end(rs, rt), row);
+	zfs_btree_index_t where;
+	for (rs = zfs_btree_first(&rt->rt_root, &where); rs != NULL &&
+	    zfs_rs_get_start(rs, rt) < end;
+	    rs = zfs_btree_next(&rt->rt_root, &where, &where))
+		end = MAX(end, roundup(zfs_rs_get_end(rs, rt), row));
+	mutex_exit(&svr->svr_lock);
+
+	uint64_t len = end - start;
+	ASSERT0(start % row);
+	ASSERT0(len % row);
+	VERIFY3U(len >> SPA_MINBLOCKSHIFT, <, 1ULL << 24);
+
+	uint64_t dst = UINT64_MAX;
+	for (int tries = 0; tries < 8 && dst == UINT64_MAX; tries++) {
+		dst = vdev_shrink_find_dest(vd, svr->svr_shrink_start,
+		    start % unit, unit, len);
+		if (dst == UINT64_MAX)
+			break;
+		if (metaslab_claim_range(vd, dst, len, txg) != 0)
+			dst = UINT64_MAX;
+	}
+	if (dst == UINT64_MAX) {
+		zfs_dbgmsg("shrink of vdev %llu: no room for %llu bytes "
+		    "from %llu", (u_longlong_t)vd->vdev_id,
+		    (u_longlong_t)len, (u_longlong_t)start);
+		return (SET_ERROR(ENOSPC));
+	}
+
+	/*
+	 * Take the extent.  Frees since we looked only removed space from
+	 * it, so it still covers whatever is left.
+	 */
+	zfs_range_tree_t *segs = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "shrink_raidz:segs"));
+	mutex_enter(&svr->svr_lock);
+	while ((rs = zfs_range_tree_first(rt)) != NULL &&
+	    zfs_rs_get_start(rs, rt) < end) {
+		uint64_t a = zfs_rs_get_start(rs, rt);
+		uint64_t b = zfs_rs_get_end(rs, rt);
+		ASSERT3U(a, >=, start);
+		ASSERT3U(b, <=, end);
+		zfs_range_tree_add(segs, a, b - a);
+		zfs_range_tree_remove(rt, a, b - a);
+	}
+	if (svr->svr_max_offset_to_sync[txg & TXG_MASK] == 0) {
+		dsl_sync_task_nowait(dmu_tx_pool(tx), vdev_mapping_sync,
+		    svr, tx);
+	}
+	svr->svr_max_offset_to_sync[txg & TXG_MASK] = end;
+	svr->svr_bytes_done[txg & TXG_MASK] += zfs_range_tree_space(segs);
+	svr->svr_shrink_next = end;
+	mutex_exit(&svr->svr_lock);
+
+	/* What of the extent is not allocated is given back after the copy. */
+	zfs_range_tree_t *obsolete_segs = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "obsolete_segs"));
+	uint64_t prev = start;
+	for (rs = zfs_btree_first(&segs->rt_root, &where); rs != NULL;
+	    rs = zfs_btree_next(&segs->rt_root, &where, &where)) {
+		if (zfs_rs_get_start(rs, segs) > prev) {
+			zfs_range_tree_add(obsolete_segs, prev - start,
+			    zfs_rs_get_start(rs, segs) - prev);
+		}
+		prev = zfs_rs_get_end(rs, segs);
+	}
+	if (end > prev)
+		zfs_range_tree_add(obsolete_segs, prev - start, end - prev);
+
+	vdev_indirect_mapping_entry_t *entry =
+	    kmem_zalloc(sizeof (vdev_indirect_mapping_entry_t), KM_SLEEP);
+	DVA_MAPPING_SET_SRC_OFFSET(&entry->vime_mapping, start);
+	DVA_SET_VDEV(&entry->vime_mapping.vimep_dst, vd->vdev_id);
+	DVA_SET_OFFSET(&entry->vime_mapping.vimep_dst, dst);
+	DVA_SET_ASIZE(&entry->vime_mapping.vimep_dst, len);
+	if (spa_feature_is_enabled(spa, SPA_FEATURE_OBSOLETE_COUNTS)) {
+		entry->vime_obsolete_count =
+		    zfs_range_tree_space(obsolete_segs);
+	}
+	zfs_range_tree_vacate(segs, NULL, NULL);
+	zfs_range_tree_destroy(segs);
+
+	vdev_copy_segment_arg_t *vcsa = kmem_zalloc(sizeof (*vcsa), KM_SLEEP);
+	vcsa->vcsa_dest_dva = &entry->vime_mapping.vimep_dst;
+	vcsa->vcsa_obsolete_segs = obsolete_segs;
+	vcsa->vcsa_spa = spa;
+	vcsa->vcsa_txg = txg;
+
+	/* Row r of the vdev is sector r of every child. */
+	uint64_t csrc = ((start >> ashift) / children) << ashift;
+	uint64_t cdst = ((dst >> ashift) / children) << ashift;
+	uint64_t clen = ((len >> ashift) / children) << ashift;
+
+	spa_config_enter(spa, SCL_STATE, spa, RW_READER);
+	zio_t *nzio = zio_null(spa->spa_txg_zio[txg & TXG_MASK], spa, NULL,
+	    spa_vdev_copy_segment_done, vcsa, 0);
+	for (uint64_t c = 0; c < children; c++) {
+		vdev_t *cvd = vd->vdev_child[c];
+		for (uint64_t off = 0; off < clen; off += SPA_MAXBLOCKSIZE) {
+			uint64_t n = MIN(clen - off, SPA_MAXBLOCKSIZE);
+			spa_vdev_copy_one_child(vca, nzio, cvd, csrc + off,
+			    cvd, cdst + off, -1, n);
+		}
+	}
+	zio_nowait(nzio);
+
+	list_insert_tail(&svr->svr_new_segments[txg & TXG_MASK], entry);
+	vdev_dirty(vd, 0, NULL, txg);
+
+	return (0);
+}
+
+/*
+ * Read the allocated space of the metaslabs past the shrink start of a
+ * raidz vdev into svr_allocd_segs, all at once: an extent that is widened
+ * to whole rows may cross into the next metaslab.
+ */
+static void
+vdev_shrink_load_segs(vdev_t *vd, spa_vdev_removal_t *svr,
+    uint64_t start_offset)
+{
+	zfs_range_tree_t *segs = zfs_range_tree_create_flags(
+	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
+	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "shrink_load:segs"));
+
+	for (uint64_t msi = start_offset >> vd->vdev_ms_shift;
+	    msi < vd->vdev_ms_count; msi++) {
+		metaslab_t *msp = vd->vdev_ms[msi];
+again:
+		mutex_enter(&msp->ms_sync_lock);
+		if (msp->ms_sm != NULL)
+			VERIFY0(space_map_load(msp->ms_sm, segs, SM_ALLOC));
+		mutex_enter(&msp->ms_lock);
+		if (!mutex_tryenter(&svr->svr_lock)) {
+			mutex_exit(&msp->ms_lock);
+			mutex_exit(&msp->ms_sync_lock);
+			zfs_range_tree_vacate(segs, NULL, NULL);
+			mutex_enter(&svr->svr_lock);
+			mutex_exit(&svr->svr_lock);
+			goto again;
+		}
+		zfs_range_tree_walk(msp->ms_unflushed_allocs,
+		    zfs_range_tree_add, segs);
+		zfs_range_tree_walk(msp->ms_unflushed_frees,
+		    zfs_range_tree_remove, segs);
+		zfs_range_tree_walk(msp->ms_freeing,
+		    zfs_range_tree_remove, segs);
+		zfs_range_tree_walk(segs, zfs_range_tree_add,
+		    svr->svr_allocd_segs);
+		zfs_range_tree_vacate(segs, NULL, NULL);
+		mutex_exit(&svr->svr_lock);
+		mutex_exit(&msp->ms_lock);
+		mutex_exit(&msp->ms_sync_lock);
+	}
+	zfs_range_tree_destroy(segs);
+
+	mutex_enter(&svr->svr_lock);
+	zfs_range_tree_clear(svr->svr_allocd_segs, 0, start_offset);
+	svr->svr_shrink_next = MAX(svr->svr_shrink_next, start_offset);
+	mutex_exit(&svr->svr_lock);
 }
 
 /*
@@ -1869,11 +2401,12 @@ spa_vdev_remove_thread(void *arg)
 	spa_config_enter(spa, SCL_CONFIG, FTAG, RW_READER);
 	vdev_t *vd = vdev_lookup_top(spa, svr->svr_vdev_id);
 	vdev_indirect_mapping_t *vim = vd->vdev_indirect_mapping;
-	uint64_t start_offset = vdev_indirect_mapping_max_offset(vim);
+	uint64_t start_offset = MAX(vdev_indirect_mapping_max_offset(vim),
+	    svr->svr_shrink_start);
 
 	ASSERT3P(vd->vdev_ops, !=, &vdev_indirect_ops);
 	ASSERT(vdev_is_concrete(vd));
-	ASSERT(vd->vdev_removing);
+	ASSERT(vd->vdev_removing || svr->svr_shrink_start != 0);
 	ASSERT(vd->vdev_indirect_config.vic_mapping_object != 0);
 	ASSERT(vim != NULL);
 
@@ -1887,7 +2420,40 @@ spa_vdev_remove_thread(void *arg)
 	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0,
 	    ZFS_RT_F_DYN_NAME, vdev_rt_name(vd, "spa_vdev_remove_thread:segs"));
 
+	boolean_t shrink_raidz = svr->svr_shrink_start != 0 &&
+	    vd->vdev_ops == &vdev_raidz_ops;
+	if (shrink_raidz) {
+		svr->svr_shrink_next = vdev_indirect_mapping_max_offset(vim);
+		vdev_shrink_load_segs(vd, svr, start_offset);
+	}
+
 	mutex_enter(&svr->svr_lock);
+
+	while (shrink_raidz && !svr->svr_thread_exit &&
+	    !zfs_range_tree_is_empty(svr->svr_allocd_segs)) {
+		mutex_exit(&svr->svr_lock);
+		spa_config_exit(spa, SCL_CONFIG, FTAG);
+
+		while (zfs_removal_suspend_progress && !svr->svr_thread_exit)
+			delay(hz);
+
+		mutex_enter(&vca.vca_lock);
+		while (vca.vca_outstanding_bytes > zfs_remove_max_copy_bytes)
+			cv_wait(&vca.vca_cv, &vca.vca_lock);
+		mutex_exit(&vca.vca_lock);
+
+		dmu_tx_t *tx = dmu_tx_create_dd(spa_get_dsl(spa)->dp_mos_dir);
+		VERIFY0(dmu_tx_assign(tx, DMU_TX_WAIT | DMU_TX_SUSPEND));
+
+		spa_config_enter(spa, SCL_CONFIG, FTAG, RW_READER);
+		vd = vdev_lookup_top(spa, svr->svr_vdev_id);
+		int error = vdev_shrink_copy_raidz(vd, svr, &vca, tx);
+		dmu_tx_commit(tx);
+
+		mutex_enter(&svr->svr_lock);
+		if (error != 0)
+			svr->svr_thread_exit = B_TRUE;
+	}
 
 	/*
 	 * Start from vim_max_offset so we pick up where we left off
@@ -1895,7 +2461,8 @@ spa_vdev_remove_thread(void *arg)
 	 */
 	uint64_t msi;
 	for (msi = start_offset >> vd->vdev_ms_shift;
-	    msi < vd->vdev_ms_count && !svr->svr_thread_exit; msi++) {
+	    msi < vd->vdev_ms_count && !svr->svr_thread_exit &&
+	    !shrink_raidz; msi++) {
 		metaslab_t *msp = vd->vdev_ms[msi];
 		ASSERT3U(msi, <=, vd->vdev_ms_count);
 
@@ -2142,6 +2709,9 @@ spa_vdev_remove_cancel_check(void *arg, dmu_tx_t *tx)
 
 	if (spa->spa_vdev_removal == NULL)
 		return (ENOTACTIVE);
+	/* Undoing a shrink is not implemented. */
+	if (spa->spa_vdev_removal->svr_shrink_start != 0)
+		return (SET_ERROR(ENOTSUP));
 	return (0);
 }
 
@@ -2516,6 +3086,13 @@ spa_vdev_remove_top_check(vdev_t *vd)
 	 */
 	if (vd->vdev_removing)
 		return (SET_ERROR(EALREADY));
+
+	/*
+	 * Device removal makes the whole vdev indirect, and would need to
+	 * merge the mapping of a shrink into its own.
+	 */
+	if (vd->vdev_indirect_config.vic_mapping_object != 0)
+		return (SET_ERROR(ENOTSUP));
 
 	metaslab_class_t *mc = vd->vdev_mg->mg_class;
 	metaslab_class_t *normal = spa_normal_class(spa);

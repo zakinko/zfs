@@ -5707,9 +5707,18 @@ metaslab_free_impl(vdev_t *vd, uint64_t offset, uint64_t size,
 	if (spa_syncing_txg(spa) > spa_freeze_txg(spa))
 		return;
 
-	if (spa->spa_vdev_removal != NULL &&
+	if (vdev_shrunk_offset(vd, offset)) {
+		/*
+		 * The metaslab this was allocated from has been given up;
+		 * free the copy that the mapping points to.  These vdevs
+		 * do not keep obsolete counts.
+		 */
+		vdev_indirect_ops.vdev_op_remap(vd, offset, size,
+		    metaslab_free_impl_cb, &checkpoint);
+	} else if (spa->spa_vdev_removal != NULL &&
 	    spa->spa_vdev_removal->svr_vdev_id == vd->vdev_id &&
-	    vdev_is_concrete(vd)) {
+	    vdev_is_concrete(vd) &&
+	    offset >= spa->spa_vdev_removal->svr_shrink_start) {
 		/*
 		 * Note: we check if the vdev is concrete because when
 		 * we complete the removal, we first change the vdev to be
@@ -6126,9 +6135,33 @@ metaslab_claim_impl_cb(uint64_t inner_offset, vdev_t *vd, uint64_t offset,
 	}
 }
 
+/*
+ * Allocate exactly [offset, offset + size) on a concrete vdev, if it is
+ * free.  Used to place the copy of a raidz range that a shrink moves at
+ * an offset that keeps its layout (see vdev_removal.c).
+ */
+int
+metaslab_claim_range(vdev_t *vd, uint64_t offset, uint64_t size,
+    uint64_t txg)
+{
+	ASSERT(vdev_is_concrete(vd));
+	ASSERT3U(txg, !=, 0);
+	return (metaslab_claim_concrete(vd, offset, size, txg));
+}
+
 int
 metaslab_claim_impl(vdev_t *vd, uint64_t offset, uint64_t size, uint64_t txg)
 {
+	if (vdev_shrunk_offset(vd, offset)) {
+		metaslab_claim_cb_arg_t arg;
+
+		arg.mcca_error = 0;
+		arg.mcca_txg = txg;
+		vdev_indirect_ops.vdev_op_remap(vd, offset, size,
+		    metaslab_claim_impl_cb, &arg);
+		return (arg.mcca_error);
+	}
+
 	if (vd->vdev_ops->vdev_op_remap != NULL) {
 		metaslab_claim_cb_arg_t arg;
 
@@ -6390,6 +6423,11 @@ metaslab_check_free_impl(vdev_t *vd, uint64_t offset, uint64_t size)
 
 	if (vd->vdev_ops->vdev_op_remap != NULL) {
 		vd->vdev_ops->vdev_op_remap(vd, offset, size,
+		    metaslab_check_free_impl_cb, NULL);
+		return;
+	}
+	if (vdev_shrunk_offset(vd, offset)) {
+		vdev_indirect_ops.vdev_op_remap(vd, offset, size,
 		    metaslab_check_free_impl_cb, NULL);
 		return;
 	}

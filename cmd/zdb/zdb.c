@@ -612,6 +612,10 @@ spacemap_check_sm_log_cb(spa_t *spa, space_map_entry_t *sme,
 	if (vdev_id != mv->mv_vdid)
 		return (0);
 
+	/* the metaslab of an offset given up in a shrink is gone */
+	if (vdev_shrunk_offset(vd, offset))
+		return (0);
+
 	metaslab_t *ms = vd->vdev_ms[offset >> vd->vdev_ms_shift];
 	if (ms->ms_id != mv->mv_msid)
 		return (0);
@@ -6937,6 +6941,17 @@ ddt_done:
 				break;
 			}
 			spa_config_exit(zcb->zcb_spa, SCL_CONFIG, FTAG);
+		} else if (vdev_shrunk_offset(vd, offset)) {
+			/* moved by a shrink; its metaslab is gone */
+			metaslab_class_t *mc = vd->vdev_mg->mg_class;
+
+			spa_config_exit(zcb->zcb_spa, SCL_CONFIG, FTAG);
+			if (mc == spa_special_class(zcb->zcb_spa))
+				class = CLASS_SPECIAL;
+			else if (mc == spa_dedup_class(zcb->zcb_spa))
+				class = CLASS_DEDUP;
+			else
+				class = CLASS_NORMAL;
 		} else {
 			metaslab_t *ms =
 			    vd->vdev_ms[offset >> vd->vdev_ms_shift];
@@ -7459,6 +7474,10 @@ count_unflushed_space_cb(spa_t *spa, space_map_entry_t *sme,
 	if (!vdev_is_concrete(vd))
 		return (0);
 
+	/* the metaslab of an offset given up in a shrink is gone */
+	if (vdev_shrunk_offset(vd, offset))
+		return (0);
+
 	metaslab_t *ms = vd->vdev_ms[offset >> vd->vdev_ms_shift];
 	ASSERT(sme->sme_type == SM_ALLOC || sme->sme_type == SM_FREE);
 
@@ -7498,6 +7517,10 @@ load_unflushed_cb(spa_t *spa, space_map_entry_t *sme, uint64_t txg, void *arg)
 
 	/* skip indirect vdevs */
 	if (!vdev_is_concrete(vd))
+		return (0);
+
+	/* the metaslab of an offset given up in a shrink is gone */
+	if (vdev_shrunk_offset(vd, offset))
 		return (0);
 
 	metaslab_t *ms = vd->vdev_ms[offset >> vd->vdev_ms_shift];
@@ -9493,6 +9516,10 @@ log_spacemap_obsolete_stats_cb(spa_t *spa, space_map_entry_t *sme,
 
 	vdev_t *vd = vdev_lookup_top(spa, vdev_id);
 	if (!vdev_is_concrete(vd))
+		return (0);
+
+	/* the metaslab of an offset given up in a shrink is gone */
+	if (vdev_shrunk_offset(vd, offset))
 		return (0);
 
 	metaslab_t *ms = vd->vdev_ms[offset >> vd->vdev_ms_shift];

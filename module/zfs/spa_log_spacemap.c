@@ -1270,6 +1270,13 @@ spa_ld_log_sm_cb(space_map_entry_t *sme, void *arg)
 	if (!vdev_is_concrete(vd))
 		return (0);
 
+	/*
+	 * Likewise if the vdev was shrunk past this entry: its metaslab is
+	 * gone and the blocks that were in it are read through the mapping.
+	 */
+	if (vdev_shrunk_offset(vd, offset))
+		return (0);
+
 	metaslab_t *ms = vd->vdev_ms[offset >> vd->vdev_ms_shift];
 	ASSERT(!ms->ms_loaded);
 

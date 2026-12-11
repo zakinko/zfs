@@ -36,6 +36,8 @@ typedef struct spa_vdev_removal {
 	kmutex_t	svr_lock;
 	kcondvar_t	svr_cv;
 	boolean_t	svr_thread_exit;
+	uint64_t	svr_shrink_start; /* nonzero: shrink, not removal */
+	uint64_t	svr_shrink_next; /* end of the last raidz entry */
 
 	/*
 	 * New mappings to write out each txg.

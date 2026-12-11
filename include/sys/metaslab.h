@@ -40,6 +40,7 @@ extern const metaslab_ops_t zfs_metaslab_ops;
 int metaslab_init(metaslab_group_t *, uint64_t, uint64_t, uint64_t,
     metaslab_t **);
 void metaslab_fini(metaslab_t *);
+int metaslab_claim_range(vdev_t *, uint64_t, uint64_t, uint64_t);
 
 void metaslab_set_unflushed_dirty(metaslab_t *, boolean_t);
 void metaslab_set_unflushed_txg(metaslab_t *, uint64_t, dmu_tx_t *);

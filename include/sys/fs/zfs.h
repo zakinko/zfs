@@ -857,6 +857,8 @@ typedef struct zpool_load_policy {
 #define	ZPOOL_CONFIG_INDIRECT_OBJECT	"com.delphix:indirect_object"
 #define	ZPOOL_CONFIG_INDIRECT_BIRTHS	"com.delphix:indirect_births"
 #define	ZPOOL_CONFIG_PREV_INDIRECT_VDEV	"com.delphix:prev_indirect_vdev"
+#define	ZPOOL_CONFIG_SHRINK_OFFSET	"org.openzfs:shrink_offset"
+#define	ZPOOL_CONFIG_SHRINK_ASIZE	"org.openzfs:shrink_asize"
 #define	ZPOOL_CONFIG_PATH		"path"
 #define	ZPOOL_CONFIG_DEVID		"devid"
 #define	ZPOOL_CONFIG_SPARE_ID		"spareid"
@@ -1065,6 +1067,8 @@ typedef struct zpool_load_policy {
 	"com.delphix:indirect_obsolete_sm"
 #define	VDEV_TOP_ZAP_OBSOLETE_COUNTS_ARE_PRECISE \
 	"com.delphix:obsolete_counts_are_precise"
+#define	VDEV_TOP_ZAP_SHRINK_START \
+	"org.openzfs:shrink_start"
 #define	VDEV_TOP_ZAP_POOL_CHECKPOINT_SM \
 	"com.delphix:pool_checkpoint_sm"
 #define	VDEV_TOP_ZAP_MS_UNFLUSHED_PHYS_TXGS \

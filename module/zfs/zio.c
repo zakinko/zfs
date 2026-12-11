@@ -1297,7 +1297,7 @@ zfs_blkptr_verify(spa_t *spa, const blkptr_t *bp,
 		uint64_t asize = DVA_GET_ASIZE(dva);
 		if (DVA_GET_GANG(dva))
 			asize = vdev_gang_header_asize(vd);
-		if (unlikely(offset + asize > vd->vdev_asize)) {
+		if (unlikely(offset + asize > vdev_dva_max_offset(vd))) {
 			errors += zfs_blkptr_verify_log(spa, bp, blk_verify,
 			    "blkptr at %px DVA %u has invalid OFFSET %llu",
 			    bp, i, (longlong_t)offset);
@@ -1335,10 +1335,27 @@ zfs_dva_valid(spa_t *spa, const dva_t *dva, const blkptr_t *bp)
 
 	if (DVA_GET_GANG(dva))
 		asize = vdev_gang_header_asize(vd);
-	if (offset + asize > vd->vdev_asize)
+	if (offset + asize > vdev_dva_max_offset(vd))
 		return (B_FALSE);
 
 	return (B_TRUE);
+}
+
+/*
+ * A read or write of a top-level vdev at an offset it has given up in a
+ * shrink goes through the vdev's indirect mapping.  Such a vdev is never
+ * a leaf (see spa_vdev_size_limit()), so the offset is not shifted by
+ * the label area.
+ */
+static boolean_t
+zio_shrunk_io(zio_t *zio)
+{
+	vdev_t *vd = zio->io_vd;
+
+	return (vd != NULL &&
+	    (zio->io_type == ZIO_TYPE_READ ||
+	    zio->io_type == ZIO_TYPE_WRITE) &&
+	    vdev_shrunk_offset(vd, zio->io_offset));
 }
 
 zio_t *
@@ -3792,7 +3809,9 @@ zio_nop_write(zio_t *zio)
 		for (int d = 0; d < BP_GET_NDVAS(bp_orig); d++) {
 			vdev_t *tvd = vdev_lookup_top(zio->io_spa,
 			    DVA_GET_VDEV(&bp_orig->blk_dva[d]));
-			if (tvd->vdev_ops == &vdev_indirect_ops) {
+			if (tvd->vdev_ops == &vdev_indirect_ops ||
+			    vdev_shrunk_offset(tvd,
+			    DVA_GET_OFFSET(&bp_orig->blk_dva[d]))) {
 				spa_config_exit(zio->io_spa, SCL_VDEV, FTAG);
 				return (zio);
 			}
@@ -5325,6 +5344,11 @@ zio_vdev_io_start(zio_t *zio)
 		}
 	}
 
+	if (zio_shrunk_io(zio)) {
+		vdev_indirect_ops.vdev_op_io_start(zio);
+		return (NULL);
+	}
+
 	vd->vdev_ops->vdev_op_io_start(zio);
 	return (NULL);
 }
@@ -5334,6 +5358,9 @@ zio_vdev_io_done(zio_t *zio)
 {
 	vdev_t *vd = zio->io_vd;
 	vdev_ops_t *ops = vd ? vd->vdev_ops : &vdev_mirror_ops;
+
+	if (zio_shrunk_io(zio))
+		ops = &vdev_indirect_ops;
 	boolean_t unexpected_error = B_FALSE;
 
 	if (zio_wait_for_children(zio, ZIO_CHILD_VDEV_BIT, ZIO_WAIT_DONE)) {

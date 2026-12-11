@@ -9045,6 +9045,14 @@ spa_vdev_detach(spa_t *spa, uint64_t guid, uint64_t pguid, int replace_done)
 	if (vdev_dtl_required(vd))
 		return (spa_vdev_exit(spa, NULL, txg, EBUSY));
 
+	/*
+	 * A vdev that moved blocks in a shrink must not become a leaf; see
+	 * vdev_shrink_check().
+	 */
+	if (pvd == pvd->vdev_top && pvd->vdev_children == 2 &&
+	    pvd->vdev_indirect_config.vic_mapping_object != 0)
+		return (spa_vdev_exit(spa, NULL, txg, ENOTSUP));
+
 	ASSERT(pvd->vdev_children >= 2);
 
 	/*

@@ -1015,6 +1015,10 @@ vdev_alloc(spa_t *spa, vdev_t **vdp, nvlist_t *nv, vdev_t *parent, uint_t id,
 	ASSERT3U(vic->vic_prev_indirect_vdev, ==, UINT64_MAX);
 	(void) nvlist_lookup_uint64(nv, ZPOOL_CONFIG_PREV_INDIRECT_VDEV,
 	    &vic->vic_prev_indirect_vdev);
+	(void) nvlist_lookup_uint64(nv, ZPOOL_CONFIG_SHRINK_OFFSET,
+	    &vd->vdev_shrink_offset);
+	(void) nvlist_lookup_uint64(nv, ZPOOL_CONFIG_SHRINK_ASIZE,
+	    &vd->vdev_shrink_asize);
 
 	/*
 	 * Look for the 'not present' flag.  This will only be set if the device
@@ -1399,7 +1403,11 @@ vdev_top_transfer(vdev_t *svd, vdev_t *tvd)
 	tvd->vdev_noalloc = svd->vdev_noalloc;
 	tvd->vdev_removing = svd->vdev_removing;
 	tvd->vdev_size_limit = svd->vdev_size_limit;
+	tvd->vdev_shrink_offset = svd->vdev_shrink_offset;
+	tvd->vdev_shrink_asize = svd->vdev_shrink_asize;
 	svd->vdev_size_limit = 0;
+	svd->vdev_shrink_offset = 0;
+	svd->vdev_shrink_asize = 0;
 	tvd->vdev_rebuilding = svd->vdev_rebuilding;
 	tvd->vdev_rebuild_config = svd->vdev_rebuild_config;
 	tvd->vdev_indirect_config = svd->vdev_indirect_config;
@@ -2462,6 +2470,14 @@ vdev_open(vdev_t *vd, cred_t *cred)
 	if (vd == vd->vdev_top && vd->vdev_size_limit != 0)
 		grow_asize = MIN(asize,
 		    MAX(vd->vdev_size_limit, vd->vdev_asize));
+	/*
+	 * Past vdev_shrink_offset, offsets are read through the mapping
+	 * (see vdev_shrunk_offset()), so the vdev must not grow back over
+	 * them.
+	 */
+	if (vd == vd->vdev_top && vd->vdev_shrink_offset != 0 &&
+	    vd->vdev_asize != 0)
+		grow_asize = MIN(grow_asize, vd->vdev_asize);
 
 	if (vd->vdev_state == VDEV_STATE_HEALTHY &&
 	    ((grow_asize > vd->vdev_asize &&
@@ -6069,6 +6085,29 @@ vdev_size_limit_from_devsize(vdev_t *vd, uint64_t devsize)
 	if (vd->vdev_ops == &vdev_raidz_ops)
 		osize *= vd->vdev_children;
 	return (osize);
+}
+
+/*
+ * A top-level vdev that gave up metaslabs which still held blocks keeps
+ * reading those blocks through its indirect mapping.  The offsets past
+ * vdev_shrink_offset are no longer backed by metaslabs.
+ */
+boolean_t
+vdev_shrunk_offset(vdev_t *vd, uint64_t offset)
+{
+	return (vd->vdev_shrink_offset != 0 && vd == vd->vdev_top &&
+	    offset >= vd->vdev_shrink_offset);
+}
+
+/*
+ * The end of the offsets that a DVA on this top-level vdev may use.
+ */
+uint64_t
+vdev_dva_max_offset(vdev_t *vd)
+{
+	if (vd->vdev_shrink_offset != 0)
+		return (MAX(vd->vdev_asize, vd->vdev_shrink_asize));
+	return (vd->vdev_asize);
 }
 
 boolean_t
