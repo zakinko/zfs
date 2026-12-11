@@ -2,6 +2,8 @@
 # Export an aclscope=directory file system over NFSv4 from the VM, for
 # the Linux client on the runner to reach through the NAT on 2049.
 set -eux
+# The base system has its own zfs(8); use the one just built
+export PATH=/usr/local/sbin:/usr/local/bin:$PATH
 out=/var/tmp/aclscope-out
 mkdir -p $out
 pw groupadd nfsg -g 5000 2>/dev/null || true

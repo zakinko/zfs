@@ -10,10 +10,9 @@ sudo -u zts -i env PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr
     /usr/local/share/zfs/zfs-tests.sh -vx -s 2G -T aclscope \
     >$out/zts-$what.txt 2>&1
 rc=$?
-cp -R /var/tmp/test_results $out/ 2>/dev/null || true
+tar -C /var/tmp -czf $out/test_results.tgz test_results || true
 grep -E '^Test|PASS|FAIL' $out/zts-$what.txt | tail -20
 # Each test log, so the reason of a FAIL can be read without the tarball
-for f in /var/tmp/test_results/current/log 2>/dev/null; do :; done
 find /var/tmp/test_results -name merged -path '*aclscope*' \
     -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; > $out/zts-$what-logs.txt
 echo "rc $rc"

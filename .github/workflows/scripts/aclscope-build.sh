@@ -28,7 +28,6 @@ kldstat -v | grep -E 'openzfs|zfs' | head
 mod=$(sysctl -n vfs.zfs.version.module)
 tool=$(/usr/local/sbin/zfs version | head -1)
 echo "module $mod tool $tool" | tee $out/version.txt
-echo "tree $(git rev-parse HEAD)" | tee -a $out/version.txt
 kldstat | tee $out/kldstat.txt
 # The base zfs.ko must not be the one answering
 if kldstat -n zfs.ko >/dev/null 2>&1; then exit 1; fi

@@ -3,6 +3,8 @@
 # create as an unprivileged user, with a small and a large directory
 # ACL, cold (just after import) and warm (the same pass again).
 set -eu
+# The base system has its own zfs(8); use the one just built
+export PATH=/usr/local/sbin:/usr/local/bin:$PATH
 out=/var/tmp/aclscope-out
 mkdir -p $out
 cc -O2 -Wall -Wextra -o /usr/local/bin/aclscope-bench \
