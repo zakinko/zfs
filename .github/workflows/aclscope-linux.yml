@@ -1,0 +1,141 @@
+name: aclscope-linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [linux-aclscope-v1]
+
+concurrency:
+  group: aclscope-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The runner's own kernel: system.nfs4_acl comes from the handler in
+  # ZFS.  control runs the same tests with aclscope=file.
+  local:
+    name: local-${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [after, control]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) nfs4-acl-tools attr rsync zstd \
+            libtool-bin ksh fio acl bc lsscsi parted
+          chmod a+rx $HOME
+      - name: Build
+        run: |
+          git log -1 --format='%H %s'
+          ./autogen.sh
+          ./configure --enable-debug --with-config=all > configure.log
+          make -s -j$(nproc) 2>&1 | tee build.log
+          if grep -E '(zpl_inode|zfs_acl|zfs_vfsops|zfs_vnops_os|zfs_znode_os)\.c:.*(warning|error):' build.log; then exit 1; fi
+      - name: W=1 on the changed files
+        if: matrix.what == 'after'
+        run: |
+          mkdir -p $RUNNER_TEMP/out
+          touch module/os/linux/zfs/zpl_inode.c module/os/linux/zfs/zfs_acl.c \
+            module/os/linux/zfs/zfs_vfsops.c module/os/linux/zfs/zfs_vnops_os.c \
+            module/os/linux/zfs/zfs_znode_os.c
+          make -C module -s W=1 2>&1 | tee $RUNNER_TEMP/out/w1.log >/dev/null || true
+          grep -E '(zpl_inode|zfs_acl|zfs_vfsops|zfs_vnops_os|zfs_znode_os)\.c:[0-9]+:[0-9]+: warning' \
+            $RUNNER_TEMP/out/w1.log | sort -u | tee $RUNNER_TEMP/out/w1-ours.txt
+          make -s -j$(nproc) >/dev/null
+      - name: Style
+        if: matrix.what == 'after'
+        run: |
+          make -s cstyle 2>&1 | tail -20
+          ./scripts/cstyle.pl -cpP module/os/linux/zfs/zpl_inode.c module/os/linux/zfs/zfs_acl.c \
+            module/os/linux/zfs/zfs_vfsops.c module/os/linux/zfs/zfs_vnops_os.c \
+            module/os/linux/zfs/zfs_znode_os.c include/os/linux/zfs/sys/zfs_vfsops_os.h
+      - name: Test against aclscope=file
+        if: matrix.what == 'control'
+        run: |
+          sed -i 's/aclscope=directory \$TESTPOOL/aclscope=file $TESTPOOL/' \
+            tests/zfs-tests/tests/functional/acl/aclscope/aclscope.kshlib
+          grep -n 'zfs set aclscope' tests/zfs-tests/tests/functional/acl/aclscope/aclscope.kshlib
+          make -s -j$(nproc) >/dev/null
+      - name: ZTS
+        run: |
+          mkdir -p $RUNNER_TEMP/out
+          sudo ./scripts/zfs-helpers.sh -i
+          sudo ./scripts/zfs.sh
+          ./scripts/zfs-tests.sh -v -T aclscope,nfsv4 2>&1 | tee $RUNNER_TEMP/out/zts.log | tail -40
+          cp -r /var/tmp/test_results/current/. $RUNNER_TEMP/out/zts-results/ 2>/dev/null || true
+      - name: Bench
+        if: always() && matrix.what == 'after'
+        run: |
+          sudo env PATH="$PWD:$PATH" sh .github/workflows/scripts/aclscope-linux-bench.sh $RUNNER_TEMP/out
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-${{ matrix.what }}
+          path: ${{ runner.temp }}/out
+
+  # The kernel with the NFSv4 ACL operations and nfsd, in a VM: nfsd
+  # exports the dataset and the kernel's own client mounts it back.
+  nfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LINUX_REF: acl-ownerrights-73e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential bc bison flex \
+            autoconf automake libtool libtool-bin gawk dwarves qemu-system-x86 nfs-kernel-server acl attr rsync \
+            nfs4-acl-tools libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev \
+            libssl-dev libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev \
+            python3-cffi python3-setuptools python3-pip vim
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          chmod a+rx $HOME
+          sudo groupadd -g 5000 nfsg
+          for u in 1 2 3; do sudo useradd -M -u 500$u -g 5000 nu$u; done
+      - name: Kernel
+        run: |
+          git clone -q --depth 1 -b $LINUX_REF https://github.com/zakinko/linux.git $HOME/linux
+          cd $HOME/linux
+          git log -1 --format='%H %s'
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig) \
+            --configitem CONFIG_MODULES=y --configitem CONFIG_ZLIB_DEFLATE=y --configitem CONFIG_ZLIB_INFLATE=y \
+            --configitem CONFIG_FS_NFS4_ACL_OWNER_RIGHTS=y
+          make -s olddefconfig
+          make -s -j$(nproc) bzImage modules
+      - name: ZFS
+        run: |
+          git log -1 --format='%H %s'
+          ./autogen.sh
+          ./configure --enable-debug --with-config=all \
+            --with-linux=$HOME/linux --with-linux-obj=$HOME/linux > configure.log
+          grep -E 'IOPS_NFS4_ACL|NFS4_ACL_CHOICE' zfs_config.h || true
+          make -k -s -j$(nproc) 2>&1 | tee build.log
+          if grep -E '(zpl_inode|zfs_acl|zfs_vfsops|zfs_vnops_os|zfs_znode_os)\.c:.*(warning|error):' build.log; then exit 1; fi
+      - name: NFS
+        timeout-minutes: 25
+        run: |
+          mkdir -p $RUNNER_TEMP/out
+          cd $HOME/linux
+          vng --run . --user root --cpus 4 --memory 4G --rwdir /tmp --rwdir $RUNNER_TEMP/out \
+            --exec "bash $GITHUB_WORKSPACE/.github/workflows/scripts/aclscope-linux-nfs.sh $GITHUB_WORKSPACE $RUNNER_TEMP/out" 2>&1 |
+            tee $RUNNER_TEMP/out/vm.log
+          grep -q 'PASS: nfs done' $RUNNER_TEMP/out/vm.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/vm.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nfs
+          path: ${{ runner.temp }}/out
