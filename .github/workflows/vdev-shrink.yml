@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     env:
       BASE: d77312f928e722b38e16ad882f312bfee40ddbe2
     steps:
