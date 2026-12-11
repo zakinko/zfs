@@ -10,10 +10,10 @@ on:
         description: 'Build the code (not the tests) from this commit'
         default: ''
   push:
-    branches: [ 'smr-hm-v3' ]
+    branches: [ 'smr-hm-v3', 'smr-hm-v4' ]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.module_ref }}
   cancel-in-progress: true
 
 jobs:
