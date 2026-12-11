@@ -87,6 +87,12 @@
 #include <sys/extattr.h>
 #include <sys/priv.h>
 
+/*
+ * For measuring only: 0 takes the directory's generation from the access
+ * check, 1 looks the directory up again, 2 leaves it out.
+ */
+static int zfs_aclscope_filerev = 0;
+
 #ifndef VN_OPEN_INVFS
 #define	VN_OPEN_INVFS	0x0
 #endif
@@ -2021,7 +2027,9 @@ zfs_getattr(vnode_t *vp, vattr_t *vap, int flags, cred_t *cr)
 	    vp->v_type != VDIR) {
 		uint64_t pgen;
 
-		if (!skipaclchk) {
+		if (zfs_aclscope_filerev == 2) {
+			/* leave the directory out */
+		} else if (!skipaclchk && zfs_aclscope_filerev == 0) {
 			vap->va_filerev +=
 			    atomic_load_64(&zp->z_dirscope_pgen);
 		} else if (zfs_acl_dirscope_gen(zp, &pgen) == 0) {
@@ -7325,3 +7333,6 @@ VFS_VOP_VECTOR_REGISTER(zfs_shareops);
 
 ZFS_MODULE_PARAM(zfs, zfs_, xattr_compat, INT, ZMOD_RW,
 	"Use legacy ZFS xattr naming for writing new user namespace xattrs");
+
+ZFS_MODULE_PARAM(zfs, zfs_, aclscope_filerev, INT, ZMOD_RW,
+	"aclscope=directory change attribute: 0 reuse, 1 look up, 2 none");
