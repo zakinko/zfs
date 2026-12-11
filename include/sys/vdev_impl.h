@@ -90,6 +90,7 @@ typedef void vdev_metaslab_size_func_t(vdev_t *vd, uint64_t *shiftp);
 typedef void vdev_config_generate_func_t(vdev_t *vd, nvlist_t *nv);
 typedef uint64_t vdev_nparity_func_t(vdev_t *vd);
 typedef uint64_t vdev_ndisks_func_t(vdev_t *vd);
+typedef int vdev_zone_reset_func_t(vdev_t *vd, uint64_t offset);
 
 typedef const struct vdev_ops {
 	vdev_init_func_t		*vdev_op_init;
@@ -117,6 +118,7 @@ typedef const struct vdev_ops {
 	vdev_kobj_post_evt_func_t	*vdev_op_kobj_evt_post;
 	vdev_alloc_factor_func_t	*vdev_op_alloc_factor;
 	vdev_metaslab_size_func_t	*vdev_op_metaslab_size;
+	vdev_zone_reset_func_t		*vdev_op_zone_reset;
 	char				vdev_op_type[16];
 	boolean_t			vdev_op_leaf;
 } vdev_ops_t;

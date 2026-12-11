@@ -2269,6 +2269,16 @@ metaslab_verify_space(metaslab_t *msp, uint64_t txg)
 		return;
 
 	/*
+	 * In a sequential zone the space below the write pointer that is
+	 * not allocated is not free either: only the zone past it is.
+	 */
+	if (metaslab_is_zoned(msp)) {
+		VERIFY3U(zfs_range_tree_space(msp->ms_allocatable), ==,
+		    msp->ms_size - msp->ms_zone_wp);
+		return;
+	}
+
+	/*
 	 * Even though the smp_alloc field can get negative,
 	 * when it comes to a metaslab's space map, that should
 	 * never be the case.
@@ -4880,6 +4890,33 @@ metaslab_sync_done(metaslab_t *msp, uint64_t txg)
 		mutex_enter(&mg->mg_lock);
 		mg->mg_ms_ready++;
 		mutex_exit(&mg->mg_lock);
+	}
+
+	/*
+	 * A sequential zone that has been written and all of whose blocks
+	 * have been freed, with the frees past the defer window that a
+	 * rewind can go back over (ms_deferspace), and nothing allocated
+	 * in it for a later txg, is reset and written from its start again.
+	 * A pool checkpoint keeps its frees out of the space map, so its
+	 * zones are not reset.  This runs after the txg's uberblock is
+	 * written.  Not while the pool is being opened (txg 0), when the
+	 * log space map has not been applied yet.
+	 */
+	boolean_t zoned_empty = (metaslab_is_zoned(msp) && txg != 0 &&
+	    spa_writeable(spa) && msp->ms_zone_wp != 0 &&
+	    metaslab_allocated_space(msp) == 0);
+	if (zoned_empty && msp->ms_deferspace == 0 &&
+	    msp->ms_allocating_total == msp->ms_allocated_this_txg &&
+	    vdev_zoned_reset(vd, msp->ms_start) == 0) {
+		metaslab_zoned_advance(msp, 0);
+		if (msp->ms_loaded) {
+			zfs_range_tree_vacate(msp->ms_allocatable, NULL, NULL);
+			zfs_range_tree_add(msp->ms_allocatable, msp->ms_start,
+			    msp->ms_size);
+		}
+	} else if (zoned_empty) {
+		/* Look again next txg. */
+		vdev_dirty(vd, VDD_METASLAB, msp, txg + 1);
 	}
 
 	/*

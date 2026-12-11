@@ -48,7 +48,8 @@ extern uint64_t vdev_zoned_ms_wp(vdev_t *vd, uint64_t msid);
 extern uint64_t vdev_zoned_max_open(vdev_t *vd);
 extern void vdev_zoned_fill(vdev_t *vd, uint64_t offset, uint64_t size);
 extern boolean_t vdev_zoned_io_start(zio_t *zio);
-extern void vdev_zoned_io_error(zio_t *zio);
+extern void vdev_zoned_io_done(zio_t *zio);
+extern int vdev_zoned_reset(vdev_t *vd, uint64_t offset);
 extern boolean_t vdev_zoned_bp_seq(spa_t *spa, const blkptr_t *bp);
 
 #ifdef	__cplusplus

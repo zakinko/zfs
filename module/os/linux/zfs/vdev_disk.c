@@ -1119,6 +1119,36 @@ vdev_disk_io_rw(zio_t *zio)
 	return (0);
 }
 
+/*
+ * Reset the write pointer of the zone at physical offset (a sequential
+ * zone of a host-managed device) back to its start.  blkdev_zone_mgmt()
+ * is exported to GPL modules only, so send the bio ourselves.
+ */
+static int
+vdev_disk_zone_reset(vdev_t *v, uint64_t offset)
+{
+	vdev_disk_t *vd = v->vdev_tsd;
+	struct bio *bio;
+	int error;
+
+	if (vd == NULL || vd->vd_bdh == NULL)
+		return (SET_ERROR(ENXIO));
+
+	bio = vdev_bio_alloc(BDH_BDEV(vd->vd_bdh), GFP_NOIO, 0);
+	if (unlikely(bio == NULL))
+		return (SET_ERROR(ENOMEM));
+	bio_set_op_attrs(bio, REQ_OP_ZONE_RESET, 0);
+	BIO_BI_SECTOR(bio) = offset >> 9;
+
+	struct bio_list *bio_list = current->bio_list;
+	current->bio_list = NULL;
+	error = -submit_bio_wait(bio);
+	current->bio_list = bio_list;
+	bio_put(bio);
+
+	return (error == 0 ? 0 : SET_ERROR(EIO));
+}
+
 static void
 vdev_disk_io_flush_completion(struct bio *bio)
 {
@@ -1456,7 +1486,8 @@ vdev_ops_t vdev_disk_ops = {
 	.vdev_op_ndisks = NULL,
 	.vdev_op_type = VDEV_TYPE_DISK,		/* name of this vdev type */
 	.vdev_op_leaf = B_TRUE,			/* leaf vdev */
-	.vdev_op_kobj_evt_post = vdev_disk_kobj_evt_post
+	.vdev_op_kobj_evt_post = vdev_disk_kobj_evt_post,
+	.vdev_op_zone_reset = vdev_disk_zone_reset
 };
 
 int
