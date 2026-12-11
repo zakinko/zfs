@@ -1241,7 +1241,8 @@ tags = ['functional', 'vdev_disk']
 
 [tests/functional/vdev_size_limit]
 tests = ['vdev_size_limit_busy', 'vdev_size_limit_expand',
-    'vdev_size_limit_move_crash', 'vdev_size_limit_move_mirror',
+    'vdev_size_limit_move_condense', 'vdev_size_limit_move_crash',
+    'vdev_size_limit_move_mirror',
     'vdev_size_limit_move_raidz', 'vdev_size_limit_neg',
     'vdev_size_limit_raidz', 'vdev_size_limit_replace']
 tags = ['functional', 'vdev_size_limit']

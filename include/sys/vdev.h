@@ -62,6 +62,8 @@ extern zio_t *vdev_probe(vdev_t *vd, zio_t *pio);
 extern boolean_t vdev_is_concrete(vdev_t *vd);
 extern boolean_t vdev_shrunk_offset(vdev_t *vd, uint64_t offset);
 extern uint64_t vdev_dva_max_offset(vdev_t *vd);
+extern boolean_t vdev_is_shrink_mapped(vdev_t *vd);
+extern boolean_t vdev_mapping_is_final(vdev_t *vd);
 extern uint64_t vdev_size_limit_from_devsize(vdev_t *vd, uint64_t devsize);
 extern boolean_t vdev_is_bootable(vdev_t *vd);
 extern vdev_t *vdev_lookup_top(spa_t *spa, uint64_t vdev);

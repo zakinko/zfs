@@ -569,6 +569,14 @@ vdev_shrink_initiate_sync(void *arg, dmu_tx_t *tx)
 
 	spa_feature_incr(spa, SPA_FEATURE_DEVICE_REMOVAL, tx);
 	spa_feature_incr(spa, SPA_FEATURE_VDEV_SHRINK, tx);
+	if (spa_feature_is_enabled(spa, SPA_FEATURE_OBSOLETE_COUNTS)) {
+		/* As in vdev_remove_initiate_sync(). */
+		spa_feature_incr(spa, SPA_FEATURE_OBSOLETE_COUNTS, tx);
+		uint64_t one = 1;
+		VERIFY0(zap_update(mos, vd->vdev_top_zap,
+		    VDEV_TOP_ZAP_OBSOLETE_COUNTS_ARE_PRECISE, sizeof (one), 1,
+		    &one, tx));
+	}
 	VERIFY0(zap_update(mos, vd->vdev_top_zap, VDEV_TOP_ZAP_SHRINK_START,
 	    sizeof (start), 1, &start, tx));
 
@@ -1266,11 +1274,7 @@ free_from_removing_vdev(vdev_t *vd, uint64_t offset, uint64_t size)
 	 * of this free.
 	 */
 	if (synced_size > 0) {
-		/* A shrink keeps no obsolete counts for its mapping. */
-		if (vd->vdev_removing) {
-			vdev_indirect_mark_obsolete(vd, synced_offset,
-			    synced_size);
-		}
+		vdev_indirect_mark_obsolete(vd, synced_offset, synced_size);
 
 		/*
 		 * Note: this can only be called from syncing context,
@@ -1329,8 +1333,7 @@ static void
 free_mapped_segment_cb(void *arg, uint64_t offset, uint64_t size)
 {
 	vdev_t *vd = arg;
-	if (vd->vdev_removing)
-		vdev_indirect_mark_obsolete(vd, offset, size);
+	vdev_indirect_mark_obsolete(vd, offset, size);
 	boolean_t checkpoint = B_FALSE;
 	vdev_indirect_ops.vdev_op_remap(vd, offset, size,
 	    metaslab_free_impl_cb, &checkpoint);
@@ -2713,9 +2716,6 @@ spa_vdev_remove_cancel_check(void *arg, dmu_tx_t *tx)
 
 	if (spa->spa_vdev_removal == NULL)
 		return (ENOTACTIVE);
-	/* Undoing a shrink is not implemented. */
-	if (spa->spa_vdev_removal->svr_shrink_start != 0)
-		return (SET_ERROR(ENOTSUP));
 	return (0);
 }
 
@@ -2737,6 +2737,11 @@ spa_vdev_remove_cancel_sync(void *arg, dmu_tx_t *tx)
 	ASSERT0P(svr->svr_thread);
 
 	spa_feature_decr(spa, SPA_FEATURE_DEVICE_REMOVAL, tx);
+	if (svr->svr_shrink_start != 0) {
+		spa_feature_decr(spa, SPA_FEATURE_VDEV_SHRINK, tx);
+		VERIFY0(zap_remove(mos, vd->vdev_top_zap,
+		    VDEV_TOP_ZAP_SHRINK_START, tx));
+	}
 
 	boolean_t are_precise;
 	VERIFY0(vdev_obsolete_counts_are_precise(vd, &are_precise));
@@ -2769,7 +2774,9 @@ spa_vdev_remove_cancel_sync(void *arg, dmu_tx_t *tx)
 	zfs_range_tree_t *segs = zfs_range_tree_create_flags(
 	    NULL, ZFS_RANGE_SEG64, NULL, 0, 0, ZFS_RT_F_DYN_NAME,
 	    vdev_rt_name(vd, "spa_vdev_remove_cancel_sync:segs"));
-	for (uint64_t msi = 0; msi < vd->vdev_ms_count; msi++) {
+	/* A shrink copied only what was past its start. */
+	for (uint64_t msi = svr->svr_shrink_start >> vd->vdev_ms_shift;
+	    msi < vd->vdev_ms_count; msi++) {
 		metaslab_t *msp = vd->vdev_ms[msi];
 
 		if (msp->ms_start >= vdev_indirect_mapping_max_offset(vim))
