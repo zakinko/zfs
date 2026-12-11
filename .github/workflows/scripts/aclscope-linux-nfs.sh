@@ -2,14 +2,16 @@
 # Run inside the VM (vng): export an aclscope=directory file system from
 # Linux nfsd and mount it back through the kernel's own client, then
 # count where the client disagrees with the server.
-# usage: aclscope-linux-nfs.sh <zfs tree> <outdir>
+# usage: aclscope-linux-nfs.sh <zfs tree> <outdir> [deleg]
+# With deleg, only the delegation recall is measured.
 # Users nu1 (5001), nu2 (5002) and nu3 (5003), group 5000, are made on
 # the host before the VM starts.
 set -u
 Z=$1
 out=$2
+mode=${3:-all}
 mkdir -p $out
-exec > >(tee $out/nfs.txt) 2>&1
+exec > >(tee $out/nfs-$mode.txt) 2>&1
 PATH=$Z:$PATH
 uname -r
 insmod $Z/module/spl.ko || { echo "FAIL: spl"; exit 1; }
@@ -73,6 +75,38 @@ as() { u=$1; shift; setpriv --reuid $u --regid 5000 --clear-groups "$@"; }
 ck() { w=$1; what=$2; shift 2; "$@"; rc=$?
 	if { [ $w = ok ] && [ $rc = 0 ]; } || { [ $w = no ] && [ $rc != 0 ]; }
 	then echo "PASS: $what (rc=$rc)"; else echo "FAIL: $what (rc=$rc)"; fi; }
+
+# A client holding a read delegation opens and reads from its cache
+# without asking the server, so only a recall makes it see an ACL
+# change.  nfsd hands out delegations only with leases enabled.
+echo "== delegation"
+echo 1 > /proc/sys/fs/leases-enable
+mnt ""
+nfs4_setfacl -a A:fdi:5002:r $d
+as 5002 cat $f > /dev/null
+echo "delegations held: $(cat /proc/fs/nfsd/clients/*/states 2>/dev/null |
+    grep -c 'type: deleg')"
+mkdir -p /run/dl; chmod 1777 /run/dl
+as 5002 bash -c 'f=$1; t=$2; rm -f $t; end=$((SECONDS + 150))
+	while [ $SECONDS -lt $end ]; do
+		cat $f > /dev/null 2>&1 || { date +%s.%N > $t; exit 0; }
+		sleep 0.05
+	done' _ $f /run/dl/t &
+pid=$!
+sleep 2
+nfs4_setfacl -x A:fdi:5002:r $d
+t0=$(date +%s.%N)
+wait $pid
+if [ -s /run/dl/t ]; then
+	echo "== [delegation] revoke cat seconds: $(echo "$(cat /run/dl/t) - $t0" | bc)"
+	echo "PASS: delegation recalled on revoke"
+else
+	echo "== [delegation] revoke cat seconds: never"
+	echo "FAIL: delegation kept reading after revoke"
+fi
+echo 0 > /proc/sys/fs/leases-enable
+mnt ""
+[ $mode = deleg ] && { umount $M; echo "PASS: nfs done"; exit 0; }
 
 echo "== ACL and mode as the client sees them"
 ls -ln $f
@@ -149,14 +183,14 @@ chmod 1777 $T
 watch() {
 	rm -f $T/t
 	setpriv --reuid 5002 --regid 5000 --clear-groups bash -c '
-		f=$1; how=$2; want=$3; out=$4
+		f=$1; how=$2; want=$3; out=$4; pre=$5
 		if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
-		end=$((SECONDS + 150))
+		end=$((SECONDS + pre + 150))	# 150 s after the change
 		while [ $SECONDS -lt $end ]; do
 			if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
 			[ $? -eq $want ] && { date +%s.%N > $out; exit 0; }
 			sleep 0.05
-		done' _ $f $1 $2 $T/t &
+		done' _ $f $1 $2 $T/t $3 &
 	pid=$!
 	sleep $3
 	sh -c "$4"

@@ -114,6 +114,8 @@ jobs:
       LINUX_REF: nfsd-no-owner-override
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
       - name: Packages
         run: |
           sudo apt-get update -qq
@@ -149,14 +151,30 @@ jobs:
           grep -E 'IOPS_NFS4_ACL|NFS4_ACL_CHOICE' zfs_config.h || true
           make -k -s -j$(nproc) 2>&1 | tee build.log
           if grep -E '(zpl_inode|zpl_export|zfs_acl|zfs_vfsops|zfs_vnops_os|zfs_znode_os)\.c:.*(warning|error):' build.log; then exit 1; fi
+      - name: ZFS before the lease recall
+        run: |
+          # The commit before "Linux: recall leases ...", to show the
+          # delegation test failing without it.
+          B=$(git log --format=%H -1 --grep='^Linux: recall leases')
+          git worktree add -q $HOME/zfs-before $B~1
+          cd $HOME/zfs-before
+          git log -1 --format='%H %s'
+          ./autogen.sh > /dev/null
+          ./configure --enable-debug --with-config=all \
+            --with-linux=$HOME/linux --with-linux-obj=$HOME/linux > /dev/null
+          make -s -j$(nproc) > /dev/null 2>&1
       - name: NFS
         timeout-minutes: 25
         run: |
           mkdir -p $RUNNER_TEMP/out
           cd $HOME/linux
           vng --run . --user root --cpus 4 --memory 4G --rwdir /tmp --rwdir $RUNNER_TEMP/out \
+            --exec "bash $GITHUB_WORKSPACE/.github/workflows/scripts/aclscope-linux-nfs.sh $HOME/zfs-before $RUNNER_TEMP/out deleg" 2>&1 |
+            tee $RUNNER_TEMP/out/vm-before.log
+          vng --run . --user root --cpus 4 --memory 4G --rwdir /tmp --rwdir $RUNNER_TEMP/out \
             --exec "bash $GITHUB_WORKSPACE/.github/workflows/scripts/aclscope-linux-nfs.sh $GITHUB_WORKSPACE $RUNNER_TEMP/out" 2>&1 |
             tee $RUNNER_TEMP/out/vm.log
+          grep -q 'FAIL: delegation kept reading after revoke' $RUNNER_TEMP/out/vm-before.log
           grep -q 'PASS: nfs done' $RUNNER_TEMP/out/vm.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/vm.log
       - uses: actions/upload-artifact@v4
