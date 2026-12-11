@@ -3,7 +3,7 @@ name: aclscope
 on:
   workflow_dispatch:
   push:
-    branches: [afs-mode-v2]
+    branches: [afs-mode-v4]
 
 concurrency:
   group: aclscope-${{ github.ref }}

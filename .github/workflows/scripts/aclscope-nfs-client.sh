@@ -45,14 +45,15 @@ sudo -u nu1 chmod 0644 $f
 flipdir=$RUNNER_TEMP/aclscope-flip
 mkdir -p $flipdir
 chmod 1777 $flipdir
-# watch <test|cat> <want rc> <server command>; prints seconds or never
+# watch <test|cat> <want rc> <server command>; prints seconds, or
+# never if the answer did not change within 180 seconds
 watch() {
 	rm -f $flipdir/t
 	sudo -u nu2 bash -c '
 		f=$1; how=$2; want=$3; out=$4
 		if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
 		echo "primed rc=$?" >&2
-		end=$((SECONDS + 120))
+		end=$((SECONDS + 180))
 		while [ $SECONDS -lt $end ]; do
 			if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
 			[ $? -eq $want ] && { date +%s.%N > $out; exit 0; }
@@ -77,6 +78,8 @@ for how in test cat; do
 	echo "== revoke nu2 read, measured with $how"
 	echo "revoke $how seconds: $(watch $how 1 'setfacl -x 0 /nfsp/afs/d')"
 done
+grep -o 'ac[a-z]*=[0-9]*' /proc/mounts | sort -u
+cat /sys/module/nfs/parameters/nfs_access_max_cachesize 2>/dev/null || true
 
 echo "== rename across directories from the client"
 vm "mkdir /nfsp/afs/e && chmod 0700 /nfsp/afs/e && setfacl -b /nfsp/afs/e && \

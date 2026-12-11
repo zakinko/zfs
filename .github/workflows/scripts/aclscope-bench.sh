@@ -18,8 +18,12 @@ R=20
 res=$out/bench.txt
 echo "scope aces mode pass ns_per_op" > $res
 for aces in 4 64; do
-	for scope in file directory; do
-		zfs create -o aclscope=$scope bench/$scope-$aces
+	# directory-nocache: aclscope=directory with vfs.zfs.aclscope_cache=0
+	for scope in file directory directory-nocache; do
+		cache=1
+		[ $scope = directory-nocache ] && cache=0
+		sysctl vfs.zfs.aclscope_cache=$cache
+		zfs create -o aclscope=${scope%-nocache} bench/$scope-$aces
 		d=/bench/$scope-$aces/d
 		mkdir $d
 		chmod 0700 $d
@@ -53,5 +57,6 @@ for aces in 4 64; do
 done
 getfacl /bench/directory-64/d | head -5 >> $out/bench-acl.txt
 getfacl /bench/directory-64/d/f0 | head -5 >> $out/bench-acl.txt
+sysctl vfs.zfs.aclscope_cache=1
 zpool destroy bench
 rm -f /var/tmp/bench.img
