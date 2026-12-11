@@ -3541,7 +3541,8 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 	znode_t		*xzp;
 	znode_t 	*check_zp = zp;
 	mode_t		needed_bits;
-	uid_t		owner;
+	uid_t		owner, towner;
+	boolean_t	dirscope;
 	uint32_t	implicit;	/* what the owner reads by default */
 	boolean_t	owner_rights = B_FALSE;
 
@@ -3579,10 +3580,13 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 
 	/*
 	 * Under aclscope=directory the owner has no rights the ACL does not
-	 * give.  Hand the checks below an owner no caller is.
+	 * give: towner, the owner for the owner's own rights, is one no
+	 * caller is.  The privilege checks still get the real owner, which
+	 * secpolicy_*() on Linux map into the caller's user namespace, so
+	 * that a privileged caller is not refused for an owner of -1.
 	 */
-	if (ZFS_ACLSCOPE_DIR(ZTOZSB(zp)))
-		owner = (uid_t)-1;
+	dirscope = ZFS_ACLSCOPE_DIR(ZTOZSB(zp));
+	towner = dirscope ? (uid_t)-1 : owner;
 
 	/*
 	 * Map the bits required to the standard inode flags
@@ -3593,12 +3597,12 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 	 */
 	needed_bits = 0;
 
-	if ((mode & OWNER_RIGHTS_MASK) && owner == crgetuid(cr))
+	if ((mode & OWNER_RIGHTS_MASK) && towner == crgetuid(cr))
 		owner_rights = zfs_acl_owner_rights(check_zp);
 	implicit = ACE_READ_ATTRIBUTES | (owner_rights ? 0 : ACE_READ_ACL);
 
 	working_mode = mode;
-	if ((working_mode & implicit) && owner == crgetuid(cr))
+	if ((working_mode & implicit) && towner == crgetuid(cr))
 		working_mode &= ~implicit;
 
 	if (working_mode & (ACE_READ_DATA|ACE_READ_NAMED_ATTRS|
@@ -3639,7 +3643,7 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 
 		ASSERT(working_mode != 0);
 
-		if ((working_mode & implicit) && owner == crgetuid(cr))
+		if ((working_mode & implicit) && towner == crgetuid(cr))
 			working_mode &= ~implicit;
 
 		if (working_mode & (ACE_READ_DATA|ACE_READ_NAMED_ATTRS|
@@ -3655,14 +3659,15 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 		    needed_bits & ~checkmode, needed_bits);
 
 		if (error == 0 && (working_mode & ACE_WRITE_OWNER))
-			error = secpolicy_vnode_chown(cr, owner);
+			error = dirscope ? secpolicy_vnode_setdac_priv(cr, owner) :
+			    secpolicy_vnode_chown(cr, owner);
 		/*
 		 * Privilege is not a default right of the owner and is not
 		 * cancelled; RFC 8881 6.3.1.1 has the superuser beyond the
 		 * ACL.  That also keeps the ACL changeable by someone.
 		 */
 		if (error == 0 && (working_mode & ACE_WRITE_ACL))
-			error = owner_rights ?
+			error = (owner_rights || dirscope) ?
 			    secpolicy_vnode_setdac_priv(cr, owner) :
 			    secpolicy_vnode_setdac(cr, owner);
 
@@ -3671,7 +3676,8 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 			error = secpolicy_vnode_remove(cr);
 
 		if (error == 0 && (working_mode & ACE_SYNCHRONIZE)) {
-			error = secpolicy_vnode_chown(cr, owner);
+			error = dirscope ? secpolicy_vnode_setdac_priv(cr, owner) :
+			    secpolicy_vnode_chown(cr, owner);
 		}
 		if (error == 0) {
 			/*
