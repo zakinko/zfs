@@ -406,8 +406,8 @@ zpool_zone_report_leaf(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
 		r->sector = sector;
 		r->nr_zones = ZONE_REPORT_BATCH;
 		if (ioctl(fd, BLKREPORTZONE, r) != 0) {
-			zfs_error_aux(hdl, dgettext(TEXT_DOMAIN,
-			    "%s: cannot read the zone report: %s"), path,
+			zfs_error_aux(hdl,
+			    "%s: cannot read the zone report: %s", path,
 			    strerror(errno));
 			error = -1;
 			goto out;
@@ -440,14 +440,14 @@ zpool_zone_report_leaf(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
 		goto out;
 
 	if (check && ZONE_REPORT_TYPE(rep[0]) != ZONE_TYPE_CONVENTIONAL) {
-		zfs_error_aux(hdl, dgettext(TEXT_DOMAIN, "%s: zone 0 is not "
-		    "conventional, there is no place for the labels"), path);
+		zfs_error_aux(hdl, "%s: zone 0 is not conventional, there "
+		    "is no place for the labels", path);
 		error = -1;
 		goto out;
 	}
 	if (check && cap_short != 0) {
-		zfs_error_aux(hdl, dgettext(TEXT_DOMAIN, "%s: zone capacity "
-		    "is below the zone size"), path);
+		zfs_error_aux(hdl, "%s: zone capacity is below the zone "
+		    "size", path);
 		error = -1;
 		goto out;
 	}
@@ -494,7 +494,7 @@ zpool_add_zone_reports(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
 	    strcmp(type, VDEV_TYPE_DISK) == 0)
 		return (zpool_zone_report_leaf(hdl, nv, check));
 
-	for (int l = 0; l < sizeof (lists) / sizeof (lists[0]); l++) {
+	for (size_t l = 0; l < sizeof (lists) / sizeof (lists[0]); l++) {
 		if (nvlist_lookup_nvlist_array(nv, lists[l], &child,
 		    &children) != 0)
 			continue;
