@@ -1206,7 +1206,11 @@ typedef enum vdev_aux {
  * condition, and the write pointer as a count of 512-byte sectors from
  * the start of the zone.  The type and condition values are those of
  * Linux include/uapi/linux/blkzoned.h (enum blk_zone_type,
- * enum blk_zone_cond), which in turn are the ZBC/ZAC values.
+ * enum blk_zone_cond), which in turn are the ZBC/ZAC values: the ZONE
+ * TYPE and ZONE CONDITION fields of the zone descriptor, ZBC-3 r06 5.8.2
+ * tables 43, 44 and 45.  Linux passes on no other zone type.  The write
+ * pointer is valid only in the conditions EMPTY to CLOSED (table 45);
+ * libzfs gives a FULL zone the zone length.
  */
 #define	ZONE_REPORT_ENCODE(type, cond, wp)	\
 	(((uint64_t)(type) << 56) | ((uint64_t)(cond) << 48) | \
@@ -1217,13 +1221,14 @@ typedef enum vdev_aux {
 
 #define	ZONE_TYPE_CONVENTIONAL	0x1
 #define	ZONE_TYPE_SEQWRITE_REQ	0x2
-#define	ZONE_TYPE_SEQWRITE_PREF	0x3
+#define	ZONE_TYPE_SEQWRITE_PREF	0x3	/* obsolete in ZBC-3 r06 table 44 */
 
 #define	ZONE_COND_NOT_WP	0x0
 #define	ZONE_COND_EMPTY		0x1
 #define	ZONE_COND_IMP_OPEN	0x2
 #define	ZONE_COND_EXP_OPEN	0x3
 #define	ZONE_COND_CLOSED	0x4
+#define	ZONE_COND_INACTIVE	0x5
 #define	ZONE_COND_READONLY	0xD
 #define	ZONE_COND_FULL		0xE
 #define	ZONE_COND_OFFLINE	0xF

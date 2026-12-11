@@ -183,6 +183,27 @@ vdev_zone_wait_compare(const void *a, const void *b)
 	return (TREE_CMP(wa->vzw_offset, wb->vzw_offset));
 }
 
+/*
+ * A sequential zone in any other condition (READ ONLY, OFFLINE,
+ * INACTIVE) has no valid write pointer (ZBC-3 r06 5.8.2 table 45) and
+ * refuses writes and resets with DATA PROTECT (5.1.2).
+ */
+static boolean_t
+vdev_zone_usable(const vdev_zone_t *vz)
+{
+	switch (vz->vz_cond) {
+	case ZONE_COND_NOT_WP:
+	case ZONE_COND_EMPTY:
+	case ZONE_COND_IMP_OPEN:
+	case ZONE_COND_EXP_OPEN:
+	case ZONE_COND_CLOSED:
+	case ZONE_COND_FULL:
+		return (B_TRUE);
+	default:
+		return (vz->vz_type == ZONE_TYPE_CONVENTIONAL);
+	}
+}
+
 static void
 vdev_zoned_gate_create(vdev_t *vd)
 {
@@ -198,6 +219,12 @@ vdev_zoned_gate_create(vdev_t *vd)
 	g->vzg_inflight = vmem_zalloc(g->vzg_nzones * sizeof (uint32_t),
 	    KM_SLEEP);
 	for (uint64_t z = 0; z < g->vzg_nzones; z++) {
+		/* Taken as full and broken, so it is never written. */
+		if (!vdev_zone_usable(&vd->vdev_zones[z])) {
+			g->vzg_next[z] = (z + 1) << vd->vdev_zone_shift;
+			g->vzg_broken[z] = 1;
+			continue;
+		}
 		g->vzg_next[z] = (z << vd->vdev_zone_shift) +
 		    vd->vdev_zones[z].vz_wp;
 	}
@@ -525,6 +552,34 @@ vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
 		}
 	}
 	return (wp);
+}
+
+/*
+ * True if the zone under the metaslab cannot be written or reset on some
+ * leaf (vdev_zone_usable()); its metaslab is left as it is.
+ */
+boolean_t
+vdev_zoned_ms_dead(vdev_t *tvd, uint64_t msid)
+{
+	uint64_t nleaves = tvd->vdev_ops->vdev_op_leaf ? 1 :
+	    tvd->vdev_children;
+
+	if (vdev_zoned_phys_zone(tvd, msid) == (UINT64_MAX >> 1))
+		return (B_FALSE);
+	for (uint64_t c = 0; c < nleaves; c++) {
+		vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
+		    tvd->vdev_child[c];
+
+		if (lvd->vdev_zgate == NULL || lvd->vdev_zones == NULL)
+			continue;
+		uint64_t z = (vdev_label_start_size(lvd) +
+		    vdev_zoned_xlate(lvd, msid << tvd->vdev_ms_shift)) >>
+		    lvd->vdev_zone_shift;
+		if (z < lvd->vdev_nzones &&
+		    !vdev_zone_usable(&lvd->vdev_zones[z]))
+			return (B_TRUE);
+	}
+	return (B_FALSE);
 }
 
 /*

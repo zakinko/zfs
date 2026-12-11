@@ -45,6 +45,7 @@ extern int vdev_zoned_open_top(vdev_t *vd);
 extern boolean_t vdev_zoned_ms_seq(vdev_t *vd, uint64_t msid);
 extern uint64_t vdev_zoned_count(vdev_t *rvd);
 extern uint64_t vdev_zoned_ms_wp(vdev_t *vd, uint64_t msid);
+extern boolean_t vdev_zoned_ms_dead(vdev_t *vd, uint64_t msid);
 extern uint64_t vdev_zoned_max_open(vdev_t *vd);
 extern void vdev_zoned_fill(vdev_t *vd, uint64_t offset, uint64_t size);
 extern boolean_t vdev_zoned_io_start(zio_t *zio);

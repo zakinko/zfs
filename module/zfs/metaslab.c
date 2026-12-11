@@ -4932,7 +4932,8 @@ metaslab_sync_done(metaslab_t *msp, uint64_t txg)
 	 */
 	boolean_t zoned_empty = (metaslab_is_zoned(msp) && txg != 0 &&
 	    spa_writeable(spa) && msp->ms_zone_wp != 0 &&
-	    metaslab_allocated_space(msp) == 0);
+	    metaslab_allocated_space(msp) == 0 &&
+	    !vdev_zoned_ms_dead(vd, msp->ms_id));
 	if (zoned_empty && msp->ms_deferspace == 0 &&
 	    msp->ms_allocating_total == msp->ms_allocated_this_txg &&
 	    !msp->ms_zone_gone &&
