@@ -464,6 +464,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/acl/nfsv4/nfsv4_004_pos.ksh \
 	functional/acl/nfsv4/nfsv4_005_pos.ksh \
 	functional/acl/nfsv4/nfsv4_006_pos.ksh \
+	functional/acl/nfsv4/nfsv4_007_pos.ksh \
 	functional/acl/nfsv4/setup.ksh \
 	functional/acl/off/cleanup.ksh \
 	functional/acl/off/dosmode.ksh \

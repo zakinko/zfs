@@ -109,10 +109,12 @@
  * inherited, and a chmod, a chown or a create that makes the ACL from the
  * mode (10.7) keeps the rwx asked for, so that the mode set is the mode
  * read back (RFC 8881 6.4.1.1); computed by 10.5 from the ACL a chmod
- * makes, 448 of the 512 modes come back as another.  1 brings back
- * zfs_mode_compute()'s own way everywhere, and with it the rwx that a
- * chmod takes from OWNER_RIGHTS@ (10.7.1 L9089-9091 has that ACE left
- * unmodified).  2 computes by 10.5 after a chmod too.
+ * makes, 448 of the 512 modes come back as another, so at 0 an ACL set
+ * that is the one a chmod makes gives the mode it was made from as well
+ * (zfs_acl_chmod_mode()).  1 brings back zfs_mode_compute()'s own way
+ * everywhere, and with it the rwx that a chmod takes from OWNER_RIGHTS@
+ * (10.7.1 L9089-9091 has that ACE left unmodified).  2 computes by 10.5
+ * after a chmod too.
  *
  * zfs_acl_ext_attrs_old: 8.3.7 and 8.3.8 put user extended attributes under
  * ACE4_READ_EXT_ATTRS and ACE4_WRITE_EXT_ATTRS, which ACLs written before
@@ -1252,6 +1254,8 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 	return (mode);
 }
 
+static boolean_t zfs_acl_chmod_mode(zfs_acl_t *, boolean_t, mode_t *);
+
 /*
  * zfs_mode_compute() for a file of this file system.  ZFS keeps an ACL and
  * computes the mode from it under every acltype; only under nfsv4 is the
@@ -1264,11 +1268,21 @@ zfs_mode_compute_fs(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
     uint64_t *pflags, uint64_t fuid, uint64_t fgid)
 {
 	uint64_t mode = zfs_mode_compute(fmode, aclp, pflags, fuid, fgid);
+	mode_t cmode;
 
-	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && zfs_acl_mode_old != 1)
-		mode = (mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
-		    zfs_mode_compute_draft(aclp, fuid, fgid);
-	return (mode);
+	if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4 || zfs_acl_mode_old == 1)
+		return (mode);
+	/*
+	 * An ACL that is what a chmod makes gives the mode it was made from:
+	 * an ACL of no ACEs set through NFS or system.nfs4_acl (draft 5.2,
+	 * no ACL and the access of the mode), and the ACL of a file read and
+	 * written back, set that ACL, and the mode is to stay.
+	 */
+	if (zfs_acl_mode_old == 0 &&
+	    zfs_acl_chmod_mode(aclp, S_ISDIR(fmode), &cmode))
+		return ((mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) | cmode);
+	return ((mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
+	    zfs_mode_compute_draft(aclp, fuid, fgid));
 }
 
 /*
@@ -1558,6 +1572,104 @@ zfs_acl_trivial_aces(uint64_t mode, boolean_t isdir, ace_t *aces)
 		n++;
 	}
 	return (n);
+}
+
+/*
+ * Whether the ACL is the one zfs_acl_chmod() makes from a mode
+ * (draft-ietf-nfsv4-acls-update-06 10.7.3), and that mode.  The ACEs that
+ * a chmod leaves (inherit-only, OWNER_RIGHTS@, CREATOR_*, AUDIT and ALARM)
+ * are passed over, and of the rest only the bits the mode stands for are
+ * looked at.  Those give the mode by RFC 8881 6.3.2, and they have to be
+ * the ACEs of acl_trivial_access_masks() for it, in that order; an ACE of
+ * a named user or group makes it another ACL.
+ *
+ * 10.5 does not give the mode back from this ACL where the others may do
+ * what the group may not (0604 reads 0600): it counts the DENY ACE that
+ * keeps GROUP@ from what EVERYONE@ allows against the others as well.
+ */
+static boolean_t
+zfs_acl_chmod_mode(zfs_acl_t *aclp, boolean_t isdir, mode_t *modep)
+{
+	/* The ACEs of zfs_acl_chmod(), in its order. */
+	static const uint16_t whos[6] = { ACE_OWNER, ACE_OWNER, OWNING_GROUP,
+	    ACE_OWNER, OWNING_GROUP, ACE_EVERYONE };
+	static const uint16_t types[6] = { ALLOW, DENY, DENY,
+	    ALLOW, ALLOW, ALLOW };
+	static const uint32_t bits[3] = { ACE_READ_DATA,
+	    ACE_WRITE_DATA | ACE_APPEND_DATA, ACE_EXECUTE };
+	static const mode_t mbits[3][3] = {
+		{ S_IRUSR, S_IWUSR, S_IXUSR },
+		{ S_IRGRP, S_IWGRP, S_IXGRP },
+		{ S_IROTH, S_IWOTH, S_IXOTH },
+	};
+	const uint32_t rwx = ACE_READ_DATA | ACE_WRITE_DATA |
+	    ACE_APPEND_DATA | ACE_EXECUTE;
+	uint32_t seen[3] = { 0 }, allowed[3] = { 0 };
+	uint32_t got[6], m[6];
+	uint16_t gwho[6], gtype[6];
+	trivial_acl_t masks;
+	zfs_ace_hdr_t *acep = NULL;
+	uint64_t who;
+	uint32_t access_mask, nm;
+	uint16_t iflags, type, entry_type;
+	mode_t mode = 0;
+	int i, j, n = 0;
+
+	while ((acep = zfs_acl_next_ace(aclp, acep, &who,
+	    &access_mask, &iflags, &type))) {
+		if (!zfs_acl_valid_ace_type(type, iflags) ||
+		    (type != ALLOW && type != DENY) ||
+		    (iflags & (ACE_INHERIT_ONLY_ACE|ACE_OWNER_RIGHTS|ACE_CREATOR)))
+			continue;
+		entry_type = iflags & ACE_TYPE_FLAGS;
+		if (entry_type != ACE_OWNER && entry_type != OWNING_GROUP &&
+		    entry_type != ACE_EVERYONE)
+			return (B_FALSE);
+		if ((access_mask & rwx) == 0)
+			continue;
+		if (n == 6)
+			return (B_FALSE);
+		got[n] = access_mask & rwx;
+		gwho[n] = entry_type;
+		gtype[n++] = type;
+		/* 6.3.2: each of the three with EVERYONE@, in order. */
+		for (i = 0; i < 3; i++) {
+			if ((i == 0 && entry_type == OWNING_GROUP) ||
+			    (i == 1 && entry_type == ACE_OWNER) ||
+			    (i == 2 && entry_type != ACE_EVERYONE))
+				continue;
+			nm = access_mask & rwx & ~seen[i];
+			seen[i] |= nm;
+			if (type == ALLOW)
+				allowed[i] |= nm;
+		}
+	}
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < 3; j++) {
+			if ((allowed[i] & bits[j]) == bits[j])
+				mode |= mbits[i][j];
+		}
+	}
+
+	acl_trivial_access_masks(mode, isdir, &masks);
+	m[0] = masks.allow0 & rwx;
+	m[1] = masks.deny1 & rwx;
+	m[2] = masks.deny2 & rwx;
+	m[3] = masks.owner & rwx;
+	m[4] = masks.group & rwx;
+	m[5] = masks.everyone & rwx;
+	for (i = 0, j = 0; i < 6; i++) {
+		if (m[i] == 0)
+			continue;
+		if (j == n || gwho[j] != whos[i] || gtype[j] != types[i] ||
+		    got[j] != m[i])
+			return (B_FALSE);
+		j++;
+	}
+	if (j != n)
+		return (B_FALSE);
+	*modep = mode;
+	return (B_TRUE);
 }
 
 /*
