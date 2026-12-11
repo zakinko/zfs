@@ -61,6 +61,7 @@ jobs:
         sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
         T="${{ github.event.inputs.tests }}"
         ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts -T ${T:-zoned_dev} || rc=$?
+        sleep 2
         ./scripts/zfs-tests.sh -vKx -d /var/tmp/zts \
           -t tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh || rc=$?
         sudo .github/smr-hm3/show-logs.sh

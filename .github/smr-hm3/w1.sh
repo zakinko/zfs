@@ -6,7 +6,7 @@ base=2844ce14c
 touch $(git diff --name-only --diff-filter=AM $base HEAD -- 'module/*.c')
 # The rest of the tree is not W=1 clean, so do not stop at its warnings.
 make -k -C module W=1 KCFLAGS=-Wno-error >w1.log 2>&1 || true
-echo "W=1: $(grep -c ': warning' w1.log) warnings in all"
+echo "W=1: $(grep -c ': warning' w1.log) warnings in all, $(grep -c ' CC ' w1.log) files compiled"; grep -E " CC .*(vdev_zoned|metaslab|zio)\.o" w1.log
 git diff -U0 $base HEAD -- module include | python3 -c '
 import re, sys
 changed = {}
