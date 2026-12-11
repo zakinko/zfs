@@ -244,6 +244,7 @@ struct vdev {
 	struct vdev_zone *vdev_zones;	/* from the zone report		*/
 	uint64_t	vdev_zone_max_open; /* open zone limit, 0 = none */
 	uint64_t	vdev_zone_cap_short; /* zones with capacity < size */
+	struct vdev_zone_gate *vdev_zgate; /* write pointer order	*/
 	int		vdev_load_error; /* error on last load		*/
 	int		vdev_open_error; /* error on last open		*/
 	int		vdev_validate_error; /* error on last validate	*/
@@ -263,6 +264,7 @@ struct vdev {
 	metaslab_group_t *vdev_zoned_mg; /* sequential zone metaslabs	*/
 	uint64_t	*vdev_zone_conv; /* conventional zone runs	*/
 	uint_t		vdev_zone_nconv; /* entries in vdev_zone_conv	*/
+	uint64_t	vdev_zone_nopen; /* partly written seq zones	*/
 	metaslab_t	**vdev_ms;	/* metaslab array		*/
 	txg_list_t	vdev_ms_list;	/* per-txg dirty metaslab lists	*/
 	txg_list_t	vdev_dtl_list;	/* per-txg dirty DTL lists	*/

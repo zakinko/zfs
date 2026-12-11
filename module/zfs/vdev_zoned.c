@@ -32,7 +32,45 @@
 #include <sys/vdev_impl.h>
 #include <sys/vdev_zoned.h>
 #include <sys/metaslab_impl.h>
+#include <sys/zio.h>
+#include <sys/abd.h>
 #include <sys/fs/zfs.h>
+
+/*
+ * Writes to the sequential zones of a host-managed leaf have to reach the
+ * device in write pointer order.  The allocator hands out space in that
+ * order (metaslab_zoned_alloc()), but the zios get to the leaf in whatever
+ * order the pipeline finishes them.  Each leaf therefore keeps, per zone,
+ * the offset where the next write must go, holds a write that arrives
+ * early until the ones before it have been issued, and issues them in
+ * order under one lock, bypassing the vdev queue, which would sort them
+ * again.  Linux 6.10 and later plug zone writes in the block layer, but
+ * only keep the order they were submitted in.
+ *
+ * A write that fails, or that cannot be issued, leaves the device's write
+ * pointer behind ours; nothing more can be written to that zone of that
+ * leaf, so the zone is marked broken there and later writes to it fail at
+ * once (the other side of a mirror still has them).
+ */
+typedef struct vdev_zone_wait {
+	avl_node_t	vzw_node;
+	uint64_t	vzw_offset;
+	zio_t		*vzw_zio;
+} vdev_zone_wait_t;
+
+typedef struct vdev_zone_gate {
+	kmutex_t	vzg_lock;
+	avl_tree_t	vzg_pending;	/* early writes, by offset */
+	uint64_t	vzg_nzones;
+	uint64_t	*vzg_next;	/* offset of the next write, per zone */
+	uint8_t		*vzg_broken;	/* zone lost a write, per zone */
+} vdev_zone_gate_t;
+
+/*
+ * Most zones a vdev writes to at once.  The device's own limit, when it
+ * has one, is lower still.
+ */
+static uint_t zfs_zoned_max_open = 16;
 
 /*
  * Accept host-managed zoned devices.  Off by default while the support
@@ -129,9 +167,53 @@ vdev_zoned_copy(vdev_t *svd, vdev_t *dvd)
 	dvd->vdev_zone_cap_short = svd->vdev_zone_cap_short;
 }
 
+static int
+vdev_zone_wait_compare(const void *a, const void *b)
+{
+	const vdev_zone_wait_t *wa = a, *wb = b;
+
+	return (TREE_CMP(wa->vzw_offset, wb->vzw_offset));
+}
+
+static void
+vdev_zoned_gate_create(vdev_t *vd)
+{
+	vdev_zone_gate_t *g = kmem_zalloc(sizeof (*g), KM_SLEEP);
+
+	mutex_init(&g->vzg_lock, NULL, MUTEX_DEFAULT, NULL);
+	avl_create(&g->vzg_pending, vdev_zone_wait_compare,
+	    sizeof (vdev_zone_wait_t), offsetof(vdev_zone_wait_t, vzw_node));
+	g->vzg_nzones = vd->vdev_nzones;
+	g->vzg_next = vmem_zalloc(g->vzg_nzones * sizeof (uint64_t), KM_SLEEP);
+	g->vzg_broken = vmem_zalloc(g->vzg_nzones, KM_SLEEP);
+	for (uint64_t z = 0; z < g->vzg_nzones; z++) {
+		g->vzg_next[z] = (z << vd->vdev_zone_shift) +
+		    vd->vdev_zones[z].vz_wp;
+	}
+	vd->vdev_zgate = g;
+}
+
+static void
+vdev_zoned_gate_destroy(vdev_t *vd)
+{
+	vdev_zone_gate_t *g = vd->vdev_zgate;
+
+	if (g == NULL)
+		return;
+	ASSERT0(avl_numnodes(&g->vzg_pending));
+	avl_destroy(&g->vzg_pending);
+	vmem_free(g->vzg_next, g->vzg_nzones * sizeof (uint64_t));
+	vmem_free(g->vzg_broken, g->vzg_nzones);
+	mutex_destroy(&g->vzg_lock);
+	kmem_free(g, sizeof (*g));
+	vd->vdev_zgate = NULL;
+}
+
 void
 vdev_zoned_free(vdev_t *vd)
 {
+	vdev_zoned_gate_destroy(vd);
+
 	if (vd->vdev_zones != NULL) {
 		vmem_free(vd->vdev_zones, vd->vdev_nzones *
 		    sizeof (vdev_zone_t));
@@ -229,6 +311,10 @@ vdev_zoned_open(vdev_t *vd, uint64_t zone_size, uint64_t psize)
 	    "max open %llu", (u_longlong_t)vd->vdev_nzones,
 	    (u_longlong_t)(zone_size >> 20), (u_longlong_t)nconv,
 	    (u_longlong_t)vd->vdev_zone_max_open);
+
+	/* Reopening keeps the write pointers ZFS has been tracking. */
+	if (vd->vdev_zgate == NULL)
+		vdev_zoned_gate_create(vd);
 
 	return (0);
 }
@@ -372,5 +458,240 @@ vdev_zoned_count(vdev_t *rvd)
 	return (n);
 }
 
+/*
+ * The write pointer of metaslab msid of a zoned top-level vdev, as an
+ * offset into it: the furthest of its leaves' reports.  A leaf that is
+ * behind the others has lost writes, and its zone is marked broken.
+ */
+uint64_t
+vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
+{
+	uint64_t nleaves = tvd->vdev_ops->vdev_op_leaf ? 1 :
+	    tvd->vdev_children;
+	uint64_t wp = 0;
+
+	for (int pass = 0; pass < 2; pass++) {
+		for (uint64_t c = 0; c < nleaves; c++) {
+			vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
+			    tvd->vdev_child[c];
+			vdev_zone_gate_t *g = lvd->vdev_zgate;
+
+			if (g == NULL)
+				continue;
+			uint64_t start = vdev_label_start_size(lvd) +
+			    (msid << tvd->vdev_ms_shift);
+			uint64_t z = start >> lvd->vdev_zone_shift;
+			if (z >= g->vzg_nzones)
+				continue;
+			mutex_enter(&g->vzg_lock);
+			uint64_t lwp = g->vzg_next[z] - start;
+			if (pass == 0) {
+				wp = MAX(wp, lwp);
+			} else if (lwp != wp && !g->vzg_broken[z]) {
+				vdev_dbgmsg(lvd, "zoned: zone %llu is behind "
+				    "(%llu < %llu)", (u_longlong_t)z,
+				    (u_longlong_t)lwp, (u_longlong_t)wp);
+				g->vzg_broken[z] = 1;
+			}
+			mutex_exit(&g->vzg_lock);
+		}
+	}
+	return (wp);
+}
+
+/*
+ * The most sequential zones of a top-level vdev to have partly written at
+ * once.
+ */
+uint64_t
+vdev_zoned_max_open(vdev_t *tvd)
+{
+	uint64_t nleaves = tvd->vdev_ops->vdev_op_leaf ? 1 :
+	    tvd->vdev_children;
+	uint64_t max = zfs_zoned_max_open;
+
+	for (uint64_t c = 0; c < nleaves; c++) {
+		vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
+		    tvd->vdev_child[c];
+		if (lvd->vdev_zone_max_open != 0)
+			max = MIN(max, lvd->vdev_zone_max_open);
+	}
+	return (MAX(max, 1));
+}
+
+static void
+vdev_zoned_fill_done(zio_t *zio)
+{
+	abd_free(zio->io_abd);
+}
+
+/*
+ * Space was allocated in a sequential zone and will not be written: the
+ * writes after it would wait for it for ever.  Write zeros there instead.
+ */
+void
+vdev_zoned_fill(vdev_t *tvd, uint64_t offset, uint64_t size)
+{
+	uint64_t nleaves = tvd->vdev_ops->vdev_op_leaf ? 1 :
+	    tvd->vdev_children;
+
+	for (uint64_t c = 0; c < nleaves; c++) {
+		vdev_t *lvd = tvd->vdev_ops->vdev_op_leaf ? tvd :
+		    tvd->vdev_child[c];
+
+		if (lvd->vdev_zgate == NULL)
+			continue;
+		zio_nowait(zio_write_phys(NULL, lvd,
+		    offset + vdev_label_start_size(lvd), size,
+		    abd_get_zeros(size), ZIO_CHECKSUM_OFF,
+		    vdev_zoned_fill_done, NULL, ZIO_PRIORITY_ASYNC_WRITE,
+		    ZIO_FLAG_CANFAIL | ZIO_FLAG_PHYSICAL, B_FALSE));
+	}
+}
+
+/* Fail every write waiting for zone z.  Called with vzg_lock held. */
+static void
+vdev_zoned_break(vdev_t *vd, uint64_t z)
+{
+	vdev_zone_gate_t *g = vd->vdev_zgate;
+	uint64_t start = z << vd->vdev_zone_shift;
+	uint64_t end = start + (1ULL << vd->vdev_zone_shift);
+	vdev_zone_wait_t key = { .vzw_offset = start }, *w;
+	avl_index_t where;
+
+	ASSERT(MUTEX_HELD(&g->vzg_lock));
+
+	if (!g->vzg_broken[z])
+		vdev_dbgmsg(vd, "zoned: zone %llu lost a write",
+		    (u_longlong_t)z);
+	g->vzg_broken[z] = 1;
+
+	if ((w = avl_find(&g->vzg_pending, &key, &where)) == NULL)
+		w = avl_nearest(&g->vzg_pending, where, AVL_AFTER);
+	while (w != NULL && w->vzw_offset < end) {
+		vdev_zone_wait_t *next = AVL_NEXT(&g->vzg_pending, w);
+		zio_t *zio = w->vzw_zio;
+
+		avl_remove(&g->vzg_pending, w);
+		kmem_free(w, sizeof (*w));
+		zio->io_error = SET_ERROR(EIO);
+		zio_interrupt(zio);
+		w = next;
+	}
+}
+
+/*
+ * Called from zio_vdev_io_start() for every leaf write.  Returns B_FALSE
+ * if the write is not to a sequential zone and should take the usual
+ * path; otherwise it has been issued, held or failed here.
+ */
+boolean_t
+vdev_zoned_io_start(zio_t *zio)
+{
+	vdev_t *vd = zio->io_vd;
+	vdev_zone_gate_t *g = vd->vdev_zgate;
+
+	if (g == NULL || zio->io_type != ZIO_TYPE_WRITE)
+		return (B_FALSE);
+
+	uint64_t z = zio->io_offset >> vd->vdev_zone_shift;
+	if (z >= g->vzg_nzones ||
+	    vd->vdev_zones[z].vz_type == ZONE_TYPE_CONVENTIONAL)
+		return (B_FALSE);
+
+	zio->io_flags |= ZIO_FLAG_DONT_QUEUE;
+	zio->io_queue_state = ZIO_QS_NONE;
+	zio->io_timestamp = gethrtime();
+
+	vdev_zone_wait_t *w = kmem_alloc(sizeof (*w), KM_SLEEP);
+	w->vzw_offset = zio->io_offset;
+	w->vzw_zio = zio;
+
+	mutex_enter(&g->vzg_lock);
+	if (g->vzg_broken[z] || !vdev_accessible(vd, zio) ||
+	    zio->io_offset < g->vzg_next[z]) {
+		/*
+		 * Below the write pointer is a rewrite, which a sequential
+		 * zone cannot take: a repair, or a retry of a failed write.
+		 */
+		if (zio->io_offset >= g->vzg_next[z])
+			vdev_zoned_break(vd, z);
+		mutex_exit(&g->vzg_lock);
+		kmem_free(w, sizeof (*w));
+		zio->io_error = SET_ERROR(EIO);
+		zio_interrupt(zio);
+		return (B_TRUE);
+	}
+	if (zio->io_offset != g->vzg_next[z]) {
+		avl_add(&g->vzg_pending, w);
+		mutex_exit(&g->vzg_lock);
+		return (B_TRUE);
+	}
+
+	/* Issue this write and every held one that now follows on. */
+	kmem_free(w, sizeof (*w));
+	while (zio != NULL) {
+		vdev_zone_wait_t key;
+
+		g->vzg_next[z] = zio->io_offset + zio->io_size;
+		zio->io_delay = gethrtime();
+		vd->vdev_ops->vdev_op_io_start(zio);
+
+		key.vzw_offset = g->vzg_next[z];
+		zio = NULL;
+		if ((w = avl_find(&g->vzg_pending, &key, NULL)) != NULL) {
+			zio = w->vzw_zio;
+			avl_remove(&g->vzg_pending, w);
+			kmem_free(w, sizeof (*w));
+		}
+	}
+	mutex_exit(&g->vzg_lock);
+	return (B_TRUE);
+}
+
+/* A write to a zoned leaf failed. */
+void
+vdev_zoned_io_error(zio_t *zio)
+{
+	vdev_t *vd = zio->io_vd;
+	vdev_zone_gate_t *g = vd->vdev_zgate;
+
+	if (g == NULL || zio->io_type != ZIO_TYPE_WRITE)
+		return;
+
+	uint64_t z = zio->io_offset >> vd->vdev_zone_shift;
+	if (z >= g->vzg_nzones ||
+	    vd->vdev_zones[z].vz_type == ZONE_TYPE_CONVENTIONAL)
+		return;
+
+	mutex_enter(&g->vzg_lock);
+	vdev_zoned_break(vd, z);
+	mutex_exit(&g->vzg_lock);
+}
+
+/*
+ * True if a DVA of bp is in a sequential zone, where the block cannot be
+ * rewritten in place.
+ */
+boolean_t
+vdev_zoned_bp_seq(spa_t *spa, const blkptr_t *bp)
+{
+	for (int d = 0; d < BP_GET_NDVAS(bp); d++) {
+		const dva_t *dva = &bp->blk_dva[d];
+		vdev_t *vd = vdev_lookup_top(spa, DVA_GET_VDEV(dva));
+
+		if (vd == NULL || vd->vdev_zoned_mg == NULL)
+			continue;
+		uint64_t m = DVA_GET_OFFSET(dva) >> vd->vdev_ms_shift;
+		if (m < vd->vdev_ms_count &&
+		    vd->vdev_ms[m]->ms_group == vd->vdev_zoned_mg)
+			return (B_TRUE);
+	}
+	return (B_FALSE);
+}
+
 ZFS_MODULE_PARAM(zfs, zfs_, zoned_enabled, INT, ZMOD_RW,
 	"Accept host-managed zoned devices");
+
+ZFS_MODULE_PARAM(zfs, zfs_, zoned_max_open, UINT, ZMOD_RW,
+	"Most sequential zones of a vdev to write to at once");

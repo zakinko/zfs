@@ -2658,6 +2658,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/zoned_dev/setup.ksh \
 	functional/zoned_dev/zoned_dev_layout.ksh \
 	functional/zoned_dev/zoned_dev_report.ksh \
+	functional/zoned_dev/zoned_dev_write.ksh \
 	functional/zoned_uid/cleanup.ksh \
 	functional/zoned_uid/setup.ksh \
 	functional/zoned_uid/zoned_uid_001_pos.ksh \

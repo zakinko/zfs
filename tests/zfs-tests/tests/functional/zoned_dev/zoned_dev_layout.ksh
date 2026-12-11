@@ -73,6 +73,8 @@ for layout in "$a" "mirror $a $b"; do
 	# Labels 0 and 1 only.
 	log_must eval "zdb -l $a | grep -q 'labels = 0 1 $'"
 	log_must zpool destroy $TESTPOOL
+	log_must blkzone reset $a
+	log_must blkzone reset $b
 done
 
 log_mustnot zpool create -f $TESTPOOL mirror $a $TEST_BASE_DIR/zoned_plain

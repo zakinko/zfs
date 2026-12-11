@@ -2183,7 +2183,8 @@ spa_get_checkpoint_space(spa_t *spa)
 void
 spa_update_dspace(spa_t *spa)
 {
-	spa->spa_rdspace = metaslab_class_get_dspace(spa_normal_class(spa));
+	spa->spa_rdspace = metaslab_class_get_dspace(spa_normal_class(spa)) +
+	    metaslab_class_get_dspace(spa_zoned_class(spa));
 	if (spa->spa_nonallocating_dspace > 0) {
 		/*
 		 * Subtract the space provided by all non-allocating vdevs that
@@ -2311,9 +2312,26 @@ spa_special_has_ddt(spa_t *spa)
  * tried_dedup and tried_special say whether an allocation already failed in
  * the dedup or the special class.
  */
+/*
+ * The sequential zones of zoned vdevs (vdev_zoned.c) hold file and volume
+ * data blocks and nothing else; when they are full, or for anything else,
+ * the normal class is used.
+ */
+static metaslab_class_t *
+spa_data_class(spa_t *spa, dmu_object_type_t objtype, const zio_prop_t *zp,
+    boolean_t tried_zoned)
+{
+	if (!tried_zoned && zp->zp_level == 0 &&
+	    (objtype == DMU_OT_PLAIN_FILE_CONTENTS ||
+	    objtype == DMU_OT_ZVOL) &&
+	    spa->spa_zoned_class->mc_groups != 0)
+		return (spa_zoned_class(spa));
+	return (spa_normal_class(spa));
+}
+
 static metaslab_class_t *
 spa_class_select(spa_t *spa, const zio_prop_t *zp, uint64_t size,
-    boolean_t tried_dedup, boolean_t tried_special)
+    boolean_t tried_dedup, boolean_t tried_special, boolean_t tried_zoned)
 {
 	/*
 	 * Override object type for the purposes of selecting a storage class.
@@ -2340,7 +2358,7 @@ spa_class_select(spa_t *spa, const zio_prop_t *zp, uint64_t size,
 	}
 
 	if (!spa_has_special(spa) || tried_special)
-		return (spa_normal_class(spa));
+		return (spa_data_class(spa, objtype, zp, tried_zoned));
 
 	if (DMU_OT_IS_METADATA(objtype) ||
 	    (zfs_user_indirect_is_special && zp->zp_level > 0))
@@ -2359,7 +2377,7 @@ spa_class_select(spa_t *spa, const zio_prop_t *zp, uint64_t size,
 			return (special);
 	}
 
-	return (spa_normal_class(spa));
+	return (spa_data_class(spa, objtype, zp, tried_zoned));
 }
 
 /*
@@ -2371,6 +2389,7 @@ spa_preferred_class(spa_t *spa, const zio_t *zio)
 	metaslab_class_t *mc = zio->io_metaslab_class;
 	boolean_t tried_dedup = (mc == spa_dedup_class(spa));
 	boolean_t tried_special = (mc == spa_special_class(spa));
+	boolean_t tried_zoned = (mc == spa_zoned_class(spa));
 
 	/* Gang children should always use the class of their parents. */
 	if (zio->io_flags & ZIO_FLAG_GANG_CHILD) {
@@ -2389,7 +2408,7 @@ spa_preferred_class(spa_t *spa, const zio_t *zio)
 		return (mc);
 
 	return (spa_class_select(spa, &zio->io_prop, zio->io_size,
-	    tried_dedup, tried_special));
+	    tried_dedup, tried_special, tried_zoned));
 }
 
 void
@@ -2604,7 +2623,7 @@ bp_rewrite_is_current(spa_t *spa, const blkptr_t *bp, const zio_prop_t *zp,
 	spa_config_enter(spa, SCL_VDEV, FTAG, RW_READER);
 
 	metaslab_class_t *mc = spa_class_select(spa, zp, psize, B_FALSE,
-	    B_FALSE);
+	    B_FALSE, B_FALSE);
 	for (int d = 0; same && d < ndvas; d++) {
 		const dva_t *dva = &bp->blk_dva[d];
 		vdev_t *vd = vdev_lookup_top(spa, DVA_GET_VDEV(dva));

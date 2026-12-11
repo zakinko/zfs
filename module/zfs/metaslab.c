@@ -32,6 +32,7 @@
 #include <sys/vdev_indirect_mapping.h>
 #include <sys/zap.h>
 #include <sys/btree.h>
+#include <sys/vdev_zoned.h>
 
 #define	GANG_ALLOCATION(flags) \
 	((flags) & (METASLAB_GANG_CHILD | METASLAB_GANG_HEADER))
@@ -1829,6 +1830,83 @@ static uint64_t metaslab_cf_alloc(metaslab_t *msp, uint64_t size,
 static uint64_t metaslab_ndf_alloc(metaslab_t *msp, uint64_t size,
     uint64_t max_size, uint64_t *found_size);
 metaslab_ops_t *metaslab_allocator(spa_t *spa);
+metaslab_ops_t *metaslab_zoned_allocator(void);
+
+/*
+ * ==========================================================================
+ * Sequential zone allocator
+ *
+ * A metaslab of the zoned class is one sequential zone of a host-managed
+ * device, which takes writes only at its write pointer.  Its allocatable
+ * tree is the single segment from the write pointer to the end of the
+ * zone, and space freed below the write pointer is not given back until
+ * the zone is reset (vdev_zoned.c).  Allocate at the start of that
+ * segment, and open a zone that has not been written yet only while the
+ * vdev is below its limit of open zones.
+ * ==========================================================================
+ */
+static boolean_t
+metaslab_is_zoned(metaslab_t *msp)
+{
+	return (msp->ms_group->mg_class ==
+	    spa_zoned_class(msp->ms_group->mg_vd->vdev_spa));
+}
+
+static void
+metaslab_zoned_advance(metaslab_t *msp, uint64_t wp)
+{
+	vdev_t *vd = msp->ms_group->mg_vd;
+	boolean_t was_open = (msp->ms_zone_wp != 0 &&
+	    msp->ms_zone_wp < msp->ms_size);
+	boolean_t is_open = (wp != 0 && wp < msp->ms_size);
+
+	ASSERT(MUTEX_HELD(&msp->ms_lock));
+	msp->ms_zone_wp = wp;
+	if (!was_open && is_open)
+		atomic_inc_64(&vd->vdev_zone_nopen);
+	else if (was_open && !is_open)
+		atomic_dec_64(&vd->vdev_zone_nopen);
+}
+
+static uint64_t
+metaslab_zoned_alloc(metaslab_t *msp, uint64_t size, uint64_t max_size,
+    uint64_t *found_size)
+{
+	zfs_range_tree_t *rt = msp->ms_allocatable;
+	vdev_t *vd = msp->ms_group->mg_vd;
+	uint64_t mult = vdev_alloc_factor(vd);
+
+	ASSERT(MUTEX_HELD(&msp->ms_lock));
+
+	if (zfs_range_tree_is_empty(rt))
+		return (-1ULL);
+	if (msp->ms_zone_wp == 0 &&
+	    vd->vdev_zone_nopen >= vdev_zoned_max_open(vd))
+		return (-1ULL);
+
+	uint64_t start = zfs_range_tree_min(rt);
+	uint64_t end = zfs_range_tree_max(rt);
+	VERIFY3U(start, ==, msp->ms_start + msp->ms_zone_wp);
+	VERIFY3U(end - start, ==, zfs_range_tree_space(rt));
+
+	uint64_t cand_size = MIN(end - start, max_size);
+	if (size != max_size)
+		cand_size = rounddown(cand_size, mult);
+	if (cand_size < size)
+		return (-1ULL);
+
+	*found_size = cand_size;
+	metaslab_zoned_advance(msp, start + cand_size - msp->ms_start);
+	return (start);
+}
+
+static metaslab_ops_t metaslab_zoned_ops = { "zoned", metaslab_zoned_alloc };
+
+metaslab_ops_t *
+metaslab_zoned_allocator(void)
+{
+	return (&metaslab_zoned_ops);
+}
 
 static metaslab_ops_t metaslab_allocators[] = {
 	{ "dynamic", metaslab_df_alloc },
@@ -2702,6 +2780,15 @@ metaslab_load_impl(metaslab_t *msp)
 	}
 
 	/*
+	 * Nothing below the write pointer of a sequential zone can be
+	 * allocated again until the zone is reset.
+	 */
+	if (metaslab_is_zoned(msp)) {
+		zfs_range_tree_clear(msp->ms_allocatable, msp->ms_start,
+		    msp->ms_zone_wp);
+	}
+
+	/*
 	 * Call metaslab_recalculate_weight_and_sort() now that the
 	 * metaslab is loaded so we get the metaslab's real weight.
 	 *
@@ -3024,6 +3111,12 @@ metaslab_init(metaslab_group_t *mg, uint64_t id, uint64_t object,
 	    NULL, type, NULL, start, shift,
 	    ZFS_RT_F_DYN_NAME, metaslab_rt_name(mg, ms, "ms_trim"));
 
+	if (mg->mg_class == spa_zoned_class(spa)) {
+		mutex_enter(&ms->ms_lock);
+		metaslab_zoned_advance(ms, vdev_zoned_ms_wp(vd, id));
+		mutex_exit(&ms->ms_lock);
+	}
+
 	metaslab_group_add(mg, ms);
 	metaslab_set_fragmentation(ms, B_FALSE);
 
@@ -3088,6 +3181,12 @@ metaslab_fini(metaslab_t *msp)
 	spa_t *spa = vd->vdev_spa;
 
 	metaslab_fini_flush_data(msp);
+
+	if (mg->mg_class == spa_zoned_class(spa)) {
+		mutex_enter(&msp->ms_lock);
+		metaslab_zoned_advance(msp, 0);
+		mutex_exit(&msp->ms_lock);
+	}
 
 	metaslab_group_remove(mg, msp);
 
@@ -3597,6 +3696,24 @@ metaslab_weight(metaslab_t *msp, boolean_t nodirty)
 	ASSERT(MUTEX_HELD(&msp->ms_lock));
 
 	metaslab_set_fragmentation(msp, nodirty);
+
+	/*
+	 * A sequential zone has the one free segment past its write
+	 * pointer, loaded or not.  Prefer a zone already being written to
+	 * an empty one, so that few are open at once.
+	 */
+	if (metaslab_is_zoned(msp)) {
+		uint64_t space = msp->ms_size - msp->ms_zone_wp;
+
+		msp->ms_max_size = space;
+		if (space < SPA_MINBLOCKSIZE)
+			return (0);
+		weight = space;
+		if (msp->ms_zone_wp != 0)
+			weight += msp->ms_size;
+		WEIGHT_SET_SPACEBASED(weight);
+		return (weight);
+	}
 
 	/*
 	 * Update the maximum size. If the metaslab is loaded, this will
@@ -4732,13 +4849,14 @@ metaslab_sync_done(metaslab_t *msp, uint64_t txg)
 	 * the defer_tree -- this is safe to do because we've
 	 * just emptied out the defer_tree.
 	 */
+	boolean_t give_back = msp->ms_loaded && !metaslab_is_zoned(msp);
 	zfs_range_tree_vacate(*defer_tree,
-	    msp->ms_loaded ? zfs_range_tree_add : NULL, msp->ms_allocatable);
+	    give_back ? zfs_range_tree_add : NULL, msp->ms_allocatable);
 	if (defer_allowed) {
 		zfs_range_tree_swap(&msp->ms_freed, defer_tree);
 	} else {
 		zfs_range_tree_vacate(msp->ms_freed,
-		    msp->ms_loaded ? zfs_range_tree_add : NULL,
+		    give_back ? zfs_range_tree_add : NULL,
 		    msp->ms_allocatable);
 	}
 
@@ -5910,6 +6028,18 @@ metaslab_unalloc_dva(spa_t *spa, const dva_t *dva, uint64_t txg)
 	    msp->ms_size);
 	VERIFY0(P2PHASE(offset, 1ULL << vd->vdev_ashift));
 	VERIFY0(P2PHASE(size, 1ULL << vd->vdev_ashift));
+	if (metaslab_is_zoned(msp) &&
+	    offset + size != msp->ms_start + msp->ms_zone_wp) {
+		/*
+		 * Later allocations in this zone have to be written after
+		 * this range, which will not be: fill it with zeros.
+		 */
+		mutex_exit(&msp->ms_lock);
+		vdev_zoned_fill(vd, offset, size);
+		return;
+	}
+	if (metaslab_is_zoned(msp))
+		metaslab_zoned_advance(msp, offset - msp->ms_start);
 	zfs_range_tree_add(msp->ms_allocatable, offset, size);
 	mutex_exit(&msp->ms_lock);
 }

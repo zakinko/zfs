@@ -499,6 +499,12 @@ struct metaslab {
 	zfs_btree_t		ms_unflushed_frees_by_size;
 	uint64_t	ms_lbas[MAX_LBAS];
 
+	/*
+	 * In a sequential zone (the zoned class), the write pointer as an
+	 * offset from ms_start.  Nothing below it is allocatable.
+	 */
+	uint64_t	ms_zone_wp;
+
 	metaslab_group_t *ms_group;	/* metaslab group		*/
 	avl_node_t	ms_group_node;	/* node in metaslab group tree	*/
 	txg_node_t	ms_txg_node;	/* per-txg dirty metaslab links	*/
