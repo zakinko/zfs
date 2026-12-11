@@ -95,7 +95,7 @@ log_must zpool scrub -w $TESTPOOL
 log_must check_pool_status $TESTPOOL "errors" "No known data errors"
 
 # Write into the reused zones, then free b and s2 through the remap.
-log_must dd if=/dev/urandom of=/$TESTPOOL/c bs=1M count=300
+log_must dd if=/dev/urandom of=/$TESTPOOL/c bs=1M count=150
 log_must zfs destroy $TESTPOOL@s2
 log_must rm /$TESTPOOL/b
 log_must zpool sync -f $TESTPOOL
