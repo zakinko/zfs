@@ -116,6 +116,7 @@ COMMON_H = \
 	sys/vdev_rebuild.h \
 	sys/vdev_removal.h \
 	sys/vdev_trim.h \
+	sys/vdev_zoned.h \
 	sys/xvattr.h \
 	sys/zap.h \
 	sys/zap_impl.h \

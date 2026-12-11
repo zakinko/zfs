@@ -49,6 +49,7 @@
 #include <sys/dsl_scan.h>
 #include <sys/abd.h>
 #include <sys/vdev_initialize.h>
+#include <sys/vdev_zoned.h>
 #include <sys/vdev_trim.h>
 #include <sys/vdev_raidz.h>
 #include <sys/vdev_anyraid.h>
@@ -1002,6 +1003,7 @@ vdev_alloc(spa_t *spa, vdev_t **vdp, nvlist_t *nv, vdev_t *parent, uint_t id,
 		if (nvlist_lookup_uint64(nv, ZPOOL_CONFIG_VDEV_ROTATIONAL,
 		    &rotational) == 0)
 			vd->vdev_nonrot = !rotational;
+		vdev_zoned_parse(vd, nv);
 	}
 
 	vic = &vd->vdev_indirect_config;
@@ -1247,6 +1249,7 @@ vdev_free(vdev_t *vd)
 	 * Clean up vdev structure.
 	 */
 	vdev_queue_fini(vd);
+	vdev_zoned_free(vd);
 
 	if (vd->vdev_path)
 		spa_strfree(vd->vdev_path);
@@ -2813,6 +2816,8 @@ vdev_copy_path_impl(vdev_t *svd, vdev_t *dvd)
 
 	vdev_update_path("vdev_physpath", svd->vdev_physpath,
 	    &dvd->vdev_physpath, dvd->vdev_guid);
+
+	vdev_zoned_copy(svd, dvd);
 
 	/*
 	 * Our enclosure sysfs path may have changed between imports

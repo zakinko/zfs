@@ -6251,6 +6251,11 @@
       <enumerator name='VDEV_AUX_ACTIVE' value='18'/>
       <enumerator name='VDEV_AUX_CHILDREN_OFFLINE' value='19'/>
       <enumerator name='VDEV_AUX_ASHIFT_TOO_BIG' value='20'/>
+      <enumerator name='VDEV_AUX_ZONED_DISABLED' value='21'/>
+      <enumerator name='VDEV_AUX_ZONED_NO_REPORT' value='22'/>
+      <enumerator name='VDEV_AUX_ZONED_NO_CONV' value='23'/>
+      <enumerator name='VDEV_AUX_ZONED_CAPACITY' value='24'/>
+      <enumerator name='VDEV_AUX_ZONED_CONFIG' value='25'/>
     </enum-decl>
     <typedef-decl name='vdev_aux_t' type-id='7f5bcca4' id='9d774e0b'/>
     <enum-decl name='pool_scan_func' id='1b092565'>

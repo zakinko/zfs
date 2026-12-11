@@ -354,3 +354,164 @@ zpool_label_disk(libzfs_handle_t *hdl, zpool_handle_t *zhp, const char *name)
 	}
 	return (0);
 }
+
+#ifdef HAVE_LINUX_BLKZONED_H
+#include <linux/blkzoned.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
+#endif
+
+/* BLKGETZONESZ and BLKGETNRZONES came with Linux 4.20. */
+#if defined(HAVE_LINUX_BLKZONED_H) && defined(BLKGETNRZONES)
+#define	ZPOOL_ZONE_REPORT
+
+#define	ZONE_REPORT_BATCH	1024
+
+/*
+ * Read the zone report of one host-managed device and add it to the leaf
+ * config.  The kernel cannot read it itself: blkdev_report_zones() is
+ * exported to GPL modules only.  A device that is not zoned, or that has
+ * no sequential-write-required zone (host-aware), is left alone.  With
+ * check set, also refuse a device that cannot hold a pool, so that create,
+ * add and attach can say why; import leaves that to the kernel, which
+ * reports it in the vdev state.
+ */
+static int
+zpool_zone_report_leaf(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
+{
+	const char *path;
+	struct blk_zone_report *r = NULL;
+	uint64_t *rep = NULL;
+	uint32_t zsectors = 0, nzones = 0;
+	uint64_t idx = 0, sector = 0, cap_short = 0, max_open = 0;
+	boolean_t hm = B_FALSE;
+	char sysfs[MAXPATHLEN], real[MAXPATHLEN];
+	int fd, error = 0;
+
+	if (nvlist_lookup_string(nv, ZPOOL_CONFIG_PATH, &path) != 0)
+		return (0);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	if (ioctl(fd, BLKGETZONESZ, &zsectors) != 0 || zsectors == 0 ||
+	    ioctl(fd, BLKGETNRZONES, &nzones) != 0 || nzones == 0) {
+		(void) close(fd);
+		return (0);
+	}
+
+	r = zfs_alloc(hdl, sizeof (*r) +
+	    ZONE_REPORT_BATCH * sizeof (struct blk_zone));
+	rep = zfs_alloc(hdl, nzones * sizeof (uint64_t));
+	while (idx < nzones) {
+		memset(r, 0, sizeof (*r));
+		r->sector = sector;
+		r->nr_zones = ZONE_REPORT_BATCH;
+		if (ioctl(fd, BLKREPORTZONE, r) != 0) {
+			zfs_error_aux(hdl,
+			    "%s: cannot read the zone report: %s", path,
+			    strerror(errno));
+			error = -1;
+			goto out;
+		}
+		if (r->nr_zones == 0)
+			break;
+		for (uint32_t i = 0; i < r->nr_zones && idx < nzones; i++) {
+			struct blk_zone *z = &r->zones[i];
+			uint64_t wp = 0;
+
+			if (z->type == BLK_ZONE_TYPE_SEQWRITE_REQ)
+				hm = B_TRUE;
+			if (z->cond == BLK_ZONE_COND_FULL)
+				wp = z->len;
+			else if (z->type != BLK_ZONE_TYPE_CONVENTIONAL &&
+			    z->wp >= z->start)
+				wp = z->wp - z->start;
+#ifdef HAVE_BLK_ZONE_CAPACITY
+			if ((r->flags & BLK_ZONE_REP_CAPACITY) &&
+			    z->type != BLK_ZONE_TYPE_CONVENTIONAL &&
+			    z->capacity < z->len)
+				cap_short++;
+#endif
+			rep[idx++] = ZONE_REPORT_ENCODE(z->type, z->cond, wp);
+			sector = z->start + z->len;
+		}
+	}
+
+	if (!hm || idx != nzones)
+		goto out;
+
+	if (check && ZONE_REPORT_TYPE(rep[0]) != ZONE_TYPE_CONVENTIONAL) {
+		zfs_error_aux(hdl, "%s: zone 0 is not conventional, there "
+		    "is no place for the labels", path);
+		error = -1;
+		goto out;
+	}
+	if (check && cap_short != 0) {
+		zfs_error_aux(hdl, "%s: zone capacity is below the zone "
+		    "size", path);
+		error = -1;
+		goto out;
+	}
+
+	if (realpath(path, real) != NULL) {
+		(void) snprintf(sysfs, sizeof (sysfs),
+		    "/sys/class/block/%s/queue/max_open_zones",
+		    zfs_basename(real));
+		FILE *f = fopen(sysfs, "re");
+		if (f != NULL) {
+			if (fscanf(f, "%llu", (u_longlong_t *)&max_open) != 1)
+				max_open = 0;
+			(void) fclose(f);
+		}
+	}
+
+	fnvlist_add_uint64_array(nv, ZPOOL_CONFIG_ZONE_REPORT, rep, nzones);
+	fnvlist_add_uint64(nv, ZPOOL_CONFIG_ZONE_SECTORS, zsectors);
+	fnvlist_add_uint64(nv, ZPOOL_CONFIG_ZONE_MAX_OPEN, max_open);
+	fnvlist_add_uint64(nv, ZPOOL_CONFIG_ZONE_CAP_SHORT, cap_short);
+out:
+	free(rep);
+	free(r);
+	(void) close(fd);
+	return (error);
+}
+#endif
+
+/*
+ * Add the zone report of every host-managed leaf under nv.
+ */
+int
+zpool_add_zone_reports(libzfs_handle_t *hdl, nvlist_t *nv, boolean_t check)
+{
+#ifdef ZPOOL_ZONE_REPORT
+	const char *lists[] = { ZPOOL_CONFIG_CHILDREN, ZPOOL_CONFIG_SPARES,
+	    ZPOOL_CONFIG_L2CACHE };
+	nvlist_t **child;
+	uint_t children;
+	const char *type;
+	boolean_t found = B_FALSE;
+
+	if (nvlist_lookup_string(nv, ZPOOL_CONFIG_TYPE, &type) == 0 &&
+	    strcmp(type, VDEV_TYPE_DISK) == 0)
+		return (zpool_zone_report_leaf(hdl, nv, check));
+
+	for (size_t l = 0; l < sizeof (lists) / sizeof (lists[0]); l++) {
+		if (nvlist_lookup_nvlist_array(nv, lists[l], &child,
+		    &children) != 0)
+			continue;
+		found = B_TRUE;
+		for (uint_t c = 0; c < children; c++) {
+			if (zpool_add_zone_reports(hdl, child[c], check) != 0)
+				return (-1);
+		}
+	}
+
+	/* An import config has the vdev tree one level down. */
+	nvlist_t *tree;
+	if (!found && nvlist_lookup_nvlist(nv, ZPOOL_CONFIG_VDEV_TREE,
+	    &tree) == 0)
+		return (zpool_add_zone_reports(hdl, tree, check));
+#else
+	(void) hdl, (void) nv, (void) check;
+#endif
+	return (0);
+}

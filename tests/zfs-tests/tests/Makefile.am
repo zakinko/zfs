@@ -418,6 +418,7 @@ nobase_dist_datadir_zfs_tests_tests_DATA += \
 	functional/vdev_zaps/vdev_zaps.kshlib \
 	functional/xattr/xattr.cfg \
 	functional/xattr/xattr_common.kshlib \
+	functional/zoned_dev/zoned_dev.kshlib \
 	functional/zoned_uid/zoned_uid.cfg \
 	functional/zoned_uid/zoned_uid_common.kshlib \
 	functional/zvol/zvol.cfg \
@@ -2653,6 +2654,9 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/xattr/xattr_013_pos.ksh \
 	functional/xattr/xattr_014_pos.ksh \
 	functional/xattr/xattr_compat.ksh \
+	functional/zoned_dev/cleanup.ksh \
+	functional/zoned_dev/setup.ksh \
+	functional/zoned_dev/zoned_dev_report.ksh \
 	functional/zoned_uid/cleanup.ksh \
 	functional/zoned_uid/setup.ksh \
 	functional/zoned_uid/zoned_uid_001_pos.ksh \

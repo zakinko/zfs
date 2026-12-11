@@ -59,13 +59,23 @@ pool_active(libzfs_handle_t *hdl, const char *name, uint64_t guid,
 static nvlist_t *
 refresh_config(libzfs_handle_t *hdl, nvlist_t *config)
 {
-	nvlist_t *nvl;
+	nvlist_t *nvl, *dup;
 	zfs_cmd_t zc = {"\0"};
 	int err, dstbuf_size;
+	size_t len;
 
-	zcmd_write_conf_nvlist(hdl, &zc, config);
+	/*
+	 * Host-managed leaves cannot be opened without their zone report.
+	 * The report does not come back in the returned config, so size
+	 * the buffer for that by the config without it.
+	 */
+	VERIFY0(nvlist_size(config, &len, NV_ENCODE_NATIVE));
+	dup = fnvlist_dup(config);
+	(void) zpool_add_zone_reports(hdl, dup, B_FALSE);
+	zcmd_write_conf_nvlist(hdl, &zc, dup);
+	fnvlist_free(dup);
 
-	dstbuf_size = MAX(CONFIG_BUF_MINSIZE, zc.zc_nvlist_conf_size * 32);
+	dstbuf_size = MAX(CONFIG_BUF_MINSIZE, len * 32);
 
 	zcmd_alloc_dst_nvlist(hdl, &zc, dstbuf_size);
 

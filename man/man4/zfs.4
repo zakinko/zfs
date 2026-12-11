@@ -2776,6 +2776,20 @@ disables duplicate detection.
 .It Sy zfs_zevent_retain_expire_secs Ns = Ns Sy 900 Ns s Po 15 min Pc Pq int
 Lifespan for a recent ereport that was retained for duplicate checking.
 .
+.It Sy zfs_zoned_enabled Ns = Ns Sy 0 Ns | Ns 1 Pq int
+Accept host-managed zoned devices
+.Pq SMR disks that only take writes at the write pointer of each zone .
+While this is
+.Sy 0 ,
+such a device is refused by
+.Nm zpool Cm create ,
+.Cm add ,
+.Cm attach ,
+.Cm replace
+and
+.Cm import .
+This is meant for testing the support, which is not complete.
+.
 .It Sy zfs_zil_clean_taskq_maxalloc Ns = Ns Sy 1048576 Pq int
 The maximum number of taskq entries that are allowed to be cached.
 When this limit is exceeded transaction records (itxs)
