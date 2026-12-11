@@ -5,12 +5,14 @@ echo 1 > /sys/module/zfs/parameters/zfs_zoned_enabled
 echo 1 > /sys/module/zfs/parameters/zfs_dbgmsg_enable
 step() {
 	echo "+ $*"
-	timeout 120 "$@"; rc=$?
-	echo "= $rc"
-	if [ $rc = 124 ]; then
+	"$@" & pid=$!
+	for i in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+	if kill -0 $pid 2>/dev/null; then
+		echo "= still running after 120s"
 		$H/hang.sh
 		exit 1
 	fi
+	wait $pid; echo "= $?"
 }
 a=$($H/nullb.sh zfszda 1024 1 64 4)
 b=$($H/nullb.sh zfszdb 1024 1 64 4)

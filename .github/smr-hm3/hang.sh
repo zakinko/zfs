@@ -20,7 +20,7 @@ for t in /proc/[0-9]*/task/[0-9]*; do
 done
 cat /proc/spl/taskq 2>/dev/null | head -40
 echo "##### dbgmsg"
-grep -v "^timestamp" /proc/spl/kstat/zfs/dbgmsg | tail -150
+grep -v "^timestamp" /proc/spl/kstat/zfs/dbgmsg | grep -v deadman | tail -150
 echo "##### test log"
 grep -v "^\s*$" $(ls -t /var/tmp/test_results/*/log | head -1) | grep -v "kernel:\|systemd\|audit" | tail -120
 echo "##### test results"
@@ -28,4 +28,3 @@ find /var/tmp/test_results -type f | head -20
 for f in $(find /var/tmp/test_results -type f -path '*zoned*' | sort); do
 	echo "=== $f"; tail -80 $f
 done
-timeout 10 zpool status -v 2>&1 | head -40
