@@ -28,6 +28,8 @@
 #include <sys/zfs_vfsops.h>
 #include <sys/zfs_vnops.h>
 #include <sys/zfs_project.h>
+#include <sys/zfs_acl.h>
+#include <sys/zfs_acl_impl.h>
 #include <linux/pagemap_compat.h>
 #include <linux/fadvise.h>
 #ifdef HAVE_VFS_FILEMAP_DIRTY_FOLIO
@@ -1013,17 +1015,18 @@ zpl_ioctl_getflags(struct file *filp, void __user *arg)
 #define	fchange(f0, f1, b0, b1) (!((f0) & (b0)) != !((f1) & (b1)))
 
 /*
- * Under aclscope=directory the owner of a file has no rights of its own.
- * AFS has no file flags, and lets whoever holds the directory's write
- * right store a file's status, so the flags need write_attributes, as
- * chmod does.  The system flags stay with CAP_LINUX_IMMUTABLE above.
+ * Under aclscope=directory the owner has no rights of its own.  AFS has
+ * no file flags; the nearest it has is the status of a file or
+ * directory, so the user flags need what chmod needs there; see
+ * zfs_zaccess_dirscope_status().  The system flags stay with
+ * CAP_LINUX_IMMUTABLE above.
  */
 static boolean_t
 zpl_may_setflags(struct inode *ip)
 {
 	if (ZFS_ACLSCOPE_DIR(ITOZSB(ip)))
-		return (zfs_zaccess(ITOZ(ip), ACE_WRITE_ATTRIBUTES, 0,
-		    B_FALSE, CRED()) == 0);
+		return (zfs_zaccess_dirscope_status(ITOZ(ip), B_FALSE, CRED(),
+		    zfs_init_idmap) == 0);
 	return (zpl_inode_owner_or_capable(zfs_init_idmap, ip));
 }
 

@@ -36,6 +36,8 @@ boolean_t zfs_acl_owner_rights(struct znode *);
 int zfs_acl_trivial_aces(uint64_t, boolean_t, ace_t *);
 extern int zfs_acl_ext_attrs_old;
 extern int zfs_acl_delete_old;
+int zfs_zaccess_dirscope_status(struct znode *, boolean_t, cred_t *,
+    zidmap_t *);
 int zfs_zaccess_idmap(struct znode *, int, int, boolean_t, cred_t *,
     zidmap_t *);
 int zfs_zaccess_rwx_idmap(struct znode *, mode_t, int, cred_t *, zidmap_t *);

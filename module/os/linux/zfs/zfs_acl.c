@@ -3693,6 +3693,31 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 	return (error);
 }
 
+/*
+ * Under aclscope=directory, may cr change the status of zp (the mode, the
+ * file flags)?  As AFS's Check_PermissionRights() has it for a status
+ * store (src/viced/afsfileprocs.c): a file takes the write right of its
+ * directory, which aclscope=directory gives as write_attributes, and a
+ * directory takes delete or insert on its own ACL, here delete_child, or
+ * add_file or add_subdirectory.  The Admin Guide (HDRWQ580) asks for
+ * delete, insert and lookup on a directory; this follows the source.
+ */
+int
+zfs_zaccess_dirscope_status(znode_t *zp, boolean_t skipaclchk, cred_t *cr,
+    zidmap_t *mnt_ns)
+{
+	if (!S_ISDIR(ZTOI(zp)->i_mode))
+		return (zfs_zaccess_idmap(zp, ACE_WRITE_ATTRIBUTES, 0,
+		    skipaclchk, cr, mnt_ns));
+	if (zfs_zaccess_idmap(zp, ACE_DELETE_CHILD, 0, skipaclchk, cr,
+	    mnt_ns) == 0 ||
+	    zfs_zaccess_idmap(zp, ACE_ADD_FILE, 0, skipaclchk, cr,
+	    mnt_ns) == 0)
+		return (0);
+	return (zfs_zaccess_idmap(zp, ACE_ADD_SUBDIRECTORY, 0, skipaclchk,
+	    cr, mnt_ns));
+}
+
 int
 zfs_zaccess(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
     cred_t *cr)

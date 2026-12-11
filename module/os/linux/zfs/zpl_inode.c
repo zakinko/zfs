@@ -778,6 +778,7 @@ zpl_permission(struct inode *ip, int mask)
 	fstrans_cookie_t cookie;
 	boolean_t dirw = (mask & MAY_WRITE) && S_ISDIR(ip->i_mode);
 	uint32_t need = 0;
+	boolean_t dirscope;
 	cred_t *cr = CRED();
 	int error;
 
@@ -793,15 +794,17 @@ zpl_permission(struct inode *ip, int mask)
 		    ACE_WRITE_ATTRIBUTES;
 		/*
 		 * The VFS asks MAY_WRITE_ACL for a chmod only.  Under
-		 * aclscope=directory the mode is an attribute like the
-		 * others; see zfs_setattr().
+		 * aclscope=directory the mode is a status as in AFS; see
+		 * zfs_setattr().
 		 */
-		if (need == ACE_WRITE_ACL && ZFS_ACLSCOPE_DIR(zfsvfs))
-			need = ACE_WRITE_ATTRIBUTES;
+		dirscope = (need == ACE_WRITE_ACL && ZFS_ACLSCOPE_DIR(zfsvfs));
 		crhold(cr);
 		cookie = spl_fstrans_mark();
 		if ((error = zpl_enter_verify_zp(zfsvfs, zp, FTAG)) == 0) {
-			error = -zfs_zaccess_idmap(zp, need, 0, B_FALSE, cr,
+			error = dirscope ?
+			    -zfs_zaccess_dirscope_status(zp, B_FALSE, cr,
+			    (zidmap_t *)idmap) :
+			    -zfs_zaccess_idmap(zp, need, 0, B_FALSE, cr,
 			    (zidmap_t *)idmap);
 			zpl_exit(zfsvfs, FTAG);
 		}

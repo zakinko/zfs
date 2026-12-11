@@ -2342,9 +2342,9 @@ top:
 
 	/*
 	 * Under aclscope=directory the mode takes no part in access, so
-	 * changing it needs what changing other attributes needs, as AFS
-	 * lets a holder of the write right store the mode.  The set-id
-	 * bits stay with the privileged.  A change the kernel forces, such
+	 * changing it needs what storing a status needs in AFS; see
+	 * zfs_zaccess_dirscope_status().  The set-id bits stay with the
+	 * privileged.  A change the kernel forces, such
 	 * as dropping setuid on a write, needs neither.
 	 */
 	if ((mask & ATTR_MODE) && ZFS_ACLSCOPE_DIR(zfsvfs)) {
@@ -2353,8 +2353,8 @@ top:
 			    (err = secpolicy_vnode_setdac_priv(cr,
 			    KUID_TO_SUID(ip->i_uid))) != 0)
 				goto out3;
-			if ((err = zfs_zaccess_idmap(zp, ACE_WRITE_ATTRIBUTES,
-			    0, skipaclchk, cr, idmap)) != 0)
+			if ((err = zfs_zaccess_dirscope_status(zp, skipaclchk,
+			    cr, idmap)) != 0)
 				goto out3;
 		}
 		trim_mask |= ATTR_MODE;
