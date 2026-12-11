@@ -3112,9 +3112,10 @@ metaslab_init(metaslab_group_t *mg, uint64_t id, uint64_t object,
 	    ZFS_RT_F_DYN_NAME, metaslab_rt_name(mg, ms, "ms_trim"));
 
 	if (mg->mg_class == spa_zoned_class(spa)) {
-		mutex_enter(&ms->ms_lock);
-		metaslab_zoned_advance(ms, vdev_zoned_ms_wp(vd, id));
-		mutex_exit(&ms->ms_lock);
+		/* Not in its group yet; metaslab_zoned_advance() needs one. */
+		ms->ms_zone_wp = vdev_zoned_ms_wp(vd, id);
+		if (ms->ms_zone_wp != 0 && ms->ms_zone_wp < ms->ms_size)
+			atomic_inc_64(&vd->vdev_zone_nopen);
 	}
 
 	metaslab_group_add(mg, ms);
