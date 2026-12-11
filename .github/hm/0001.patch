@@ -1,0 +1,328 @@
+From 2844ce14ce1ccc013b41e6523ecbaf8c6efe3f6f Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 11 Dec 2026 00:27:37 +0900
+Subject: [PATCH 1/5] Linux: refuse host-managed zoned devices
+
+A host-managed zoned device fails every write that is not at the
+write pointer of its zone.  ZFS allocates blocks anywhere in a
+metaslab and rewrites its labels in place, so nothing stops such a
+device from being added to a pool, which then takes write errors as
+soon as it is used.
+
+Refuse it in vdev_disk_open(), which create, add, attach, replace and
+import all go through, and check it in zpool first so the message
+says why.  Host-aware devices accept random writes and are left
+alone; before Linux 6.9 bdev_is_zoned() is true for them too, so use
+bdev_zoned_model() where it exists.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ cmd/zpool/os/linux/zpool_vdev_os.c            | 41 ++++++++
+ config/kernel-blkdev.m4                       | 30 ++++++
+ module/os/linux/zfs/vdev_disk.c               | 24 +++++
+ tests/runfiles/linux.run                      |  4 +
+ tests/zfs-tests/include/commands.cfg          |  1 +
+ tests/zfs-tests/tests/Makefile.am             |  1 +
+ .../zpool_create/zpool_create_zoned_neg.ksh   | 97 +++++++++++++++++++
+ 7 files changed, 198 insertions(+)
+ create mode 100755 tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh
+
+diff --git a/cmd/zpool/os/linux/zpool_vdev_os.c b/cmd/zpool/os/linux/zpool_vdev_os.c
+index df3dd0add..4c781a40a 100644
+--- a/cmd/zpool/os/linux/zpool_vdev_os.c
++++ b/cmd/zpool/os/linux/zpool_vdev_os.c
+@@ -376,6 +376,41 @@ check_disk(const char *path, blkid_cache cache, int force,
+ 	return (err);
+ }
+ 
++static char *zpool_sysfs_gets(char *path);
++
++/*
++ * The kernel refuses to open a host-managed zoned device, but the errno
++ * it can return reads as something else to "zpool add" and "zpool
++ * attach".  Say what is wrong before getting that far.  A partition has
++ * no queue directory of its own, so look at the disk above it as well.
++ */
++static boolean_t
++is_host_managed(const char *path)
++{
++	char real[MAXPATHLEN], sysfs[MAXPATHLEN];
++	const char *fmt[] = {
++		"/sys/class/block/%s/queue/zoned",
++		"/sys/class/block/%s/../queue/zoned",
++	};
++	boolean_t hm = B_FALSE;
++
++	if (realpath(path, real) == NULL)
++		return (B_FALSE);
++
++	for (size_t i = 0; i < sizeof (fmt) / sizeof (fmt[0]); i++) {
++		(void) snprintf(sysfs, sizeof (sysfs), fmt[i],
++		    zfs_basename(real));
++		char *model = zpool_sysfs_gets(sysfs);
++		if (model == NULL)
++			continue;
++		hm = (strcmp(model, "host-managed") == 0);
++		free(model);
++		break;
++	}
++
++	return (hm);
++}
++
+ int
+ check_device(const char *path, boolean_t force,
+     boolean_t isspare, boolean_t iswholedisk)
+@@ -383,6 +418,12 @@ check_device(const char *path, boolean_t force,
+ 	blkid_cache cache;
+ 	int error;
+ 
++	if (is_host_managed(path)) {
++		(void) fprintf(stderr, "%s is a host-managed zoned device, "
++		    "which ZFS does not support.\n", path);
++		return (-1);
++	}
++
+ 	error = blkid_get_cache(&cache, NULL);
+ 	if (error != 0) {
+ 		(void) fprintf(stderr, "unable to access the blkid "
+diff --git a/config/kernel-blkdev.m4 b/config/kernel-blkdev.m4
+index 5e5c8aeda..77c4c53be 100644
+--- a/config/kernel-blkdev.m4
++++ b/config/kernel-blkdev.m4
+@@ -762,6 +762,34 @@ AC_DEFUN([ZFS_AC_KERNEL_BLKDEV_BLK_STS_RESV_CONFLICT], [
+ 	])
+ ])
+ 
++dnl #
++dnl # 6.9 API change,
++dnl # bdev_zoned_model() and BLK_ZONED_HA were removed; host-aware
++dnl # devices are exposed as regular ones and bdev_is_zoned() is then
++dnl # true only for host-managed devices.
++dnl #
++AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV_BDEV_ZONED_MODEL], [
++	ZFS_LINUX_TEST_SRC([bdev_zoned_model], [
++		#include <linux/blkdev.h>
++	], [
++		struct block_device *bdev = NULL;
++		enum blk_zoned_model m __attribute__ ((unused));
++
++		m = bdev_zoned_model(bdev);
++	])
++])
++
++AC_DEFUN([ZFS_AC_KERNEL_BLKDEV_BDEV_ZONED_MODEL], [
++	AC_MSG_CHECKING([whether bdev_zoned_model() is available])
++	ZFS_LINUX_TEST_RESULT([bdev_zoned_model], [
++		AC_MSG_RESULT(yes)
++		AC_DEFINE(HAVE_BDEV_ZONED_MODEL, 1,
++		    [bdev_zoned_model() is available])
++	], [
++		AC_MSG_RESULT(no)
++	])
++])
++
+ AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV], [
+ 	ZFS_AC_KERNEL_SRC_BLKDEV_GET_BY_PATH
+ 	ZFS_AC_KERNEL_SRC_BLKDEV_GET_BY_PATH_4ARG
+@@ -787,6 +815,7 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_BLKDEV], [
+ 	ZFS_AC_KERNEL_SRC_BLKDEV_BLK_STS_RESV_CONFLICT
+ 	ZFS_AC_KERNEL_SRC_BLKDEV_BLK_MODE_T
+ 	ZFS_AC_KERNEL_SRC_BLKDEV_BD_MUTEX
++	ZFS_AC_KERNEL_SRC_BLKDEV_BDEV_ZONED_MODEL
+ ])
+ 
+ AC_DEFUN([ZFS_AC_KERNEL_BLKDEV], [
+@@ -810,4 +839,5 @@ AC_DEFUN([ZFS_AC_KERNEL_BLKDEV], [
+ 	ZFS_AC_KERNEL_BLKDEV_BLK_STS_RESV_CONFLICT
+ 	ZFS_AC_KERNEL_BLKDEV_BLK_MODE_T
+ 	ZFS_AC_KERNEL_BLKDEV_BD_MUTEX
++	ZFS_AC_KERNEL_BLKDEV_BDEV_ZONED_MODEL
+ ])
+diff --git a/module/os/linux/zfs/vdev_disk.c b/module/os/linux/zfs/vdev_disk.c
+index 3fcb23838..8e4ddc9f2 100644
+--- a/module/os/linux/zfs/vdev_disk.c
++++ b/module/os/linux/zfs/vdev_disk.c
+@@ -294,6 +294,16 @@ vdev_path_backing_permission(struct path *path, int mask)
+ #endif
+ }
+ 
++static boolean_t
++vdev_disk_is_host_managed(struct block_device *bdev)
++{
++#ifdef HAVE_BDEV_ZONED_MODEL
++	return (bdev_zoned_model(bdev) == BLK_ZONED_HM);
++#else
++	return (bdev_is_zoned(bdev));
++#endif
++}
++
+ static int
+ vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
+     uint64_t *logical_ashift, uint64_t *physical_ashift, cred_t *cr)
+@@ -494,6 +504,20 @@ vdev_disk_open(vdev_t *v, uint64_t *psize, uint64_t *max_psize,
+ 
+ 	struct block_device *bdev = BDH_BDEV(vd->vd_bdh);
+ 
++	/*
++	 * A host-managed zoned device fails any write that is not at the
++	 * write pointer of its zone.  The allocator places blocks anywhere
++	 * and the labels are rewritten in place, so a pool on one would
++	 * take write errors as soon as it is used.  Refuse it here, where
++	 * create, add, attach, replace and import all pass.  Host-aware
++	 * devices accept random writes and are left alone.
++	 */
++	if (vdev_disk_is_host_managed(bdev)) {
++		v->vdev_stat.vs_aux = VDEV_AUX_OPEN_FAILED;
++		vdev_dbgmsg(v, "host-managed zoned device is not supported");
++		return (SET_ERROR(ENOTSUP));
++	}
++
+ 	/*  Determine the physical block size */
+ 	int physical_block_size = bdev_physical_block_size(bdev);
+ 
+diff --git a/tests/runfiles/linux.run b/tests/runfiles/linux.run
+index 47e74ee02..bf54186c0 100644
+--- a/tests/runfiles/linux.run
++++ b/tests/runfiles/linux.run
+@@ -95,6 +95,10 @@ tags = ['functional', 'cli_root', 'zfs_sysfs']
+ tests = ['add_nested_replacing_spare']
+ tags = ['functional', 'cli_root', 'zpool_add']
+ 
++[tests/functional/cli_root/zpool_create:Linux]
++tests = ['zpool_create_zoned_neg']
++tags = ['functional', 'cli_root', 'zpool_create']
++
+ [tests/functional/cli_root/zpool_expand:Linux]
+ tests = ['zpool_expand_001_pos', 'zpool_expand_002_pos',
+     'zpool_expand_003_neg', 'zpool_expand_004_pos', 'zpool_expand_005_pos',
+diff --git a/tests/zfs-tests/include/commands.cfg b/tests/zfs-tests/include/commands.cfg
+index da166d9b7..7dcfeae62 100644
+--- a/tests/zfs-tests/include/commands.cfg
++++ b/tests/zfs-tests/include/commands.cfg
+@@ -128,6 +128,7 @@ export SYSTEM_FILES_FREEBSD='chflags
+ export SYSTEM_FILES_LINUX='attr
+     blkid
+     blkdiscard
++    blkzone
+     blockdev
+     capsh
+     chattr
+diff --git a/tests/zfs-tests/tests/Makefile.am b/tests/zfs-tests/tests/Makefile.am
+index 33f0f035d..3499ec62f 100644
+--- a/tests/zfs-tests/tests/Makefile.am
++++ b/tests/zfs-tests/tests/Makefile.am
+@@ -1229,6 +1229,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
+ 	functional/cli_root/zpool_create/zpool_create_022_pos.ksh \
+ 	functional/cli_root/zpool_create/zpool_create_023_neg.ksh \
+ 	functional/cli_root/zpool_create/zpool_create_024_pos.ksh \
++	functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh \
+ 	functional/cli_root/zpool_create/zpool_create_anyraid_001_pos.ksh \
+ 	functional/cli_root/zpool_create/zpool_create_anyraid_002_pos.ksh \
+ 	functional/cli_root/zpool_create/zpool_create_anyraid_003_pos.ksh \
+diff --git a/tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh b/tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh
+new file mode 100755
+index 000000000..451f22ef2
+--- /dev/null
++++ b/tests/zfs-tests/tests/functional/cli_root/zpool_create/zpool_create_zoned_neg.ksh
+@@ -0,0 +1,97 @@
++#!/bin/ksh -p
++# SPDX-License-Identifier: CDDL-1.0
++#
++# This file and its contents are supplied under the terms of the
++# Common Development and Distribution License ("CDDL"), version 1.0.
++# You may only use this file in accordance with the terms of version
++# 1.0 of the CDDL.
++#
++# A full copy of the text of the CDDL should have accompanied this
++# source.  A copy of the CDDL is also available via the Internet at
++# https://opensource.org/license/CDDL-1.0.
++#
++
++#
++# Copyright (c) 2026 by Showta Ishizaki. All rights reserved.
++#
++
++. $STF_SUITE/include/libtest.shlib
++
++#
++# DESCRIPTION:
++# A host-managed zoned device is refused by 'zpool create', 'zpool add'
++# and 'zpool attach', with or without -f, and nothing is written to it.
++#
++# STRATEGY:
++# 1. Make a host-managed null_blk device with conventional zones.
++# 2. Check that it really fails a write that is not at the write pointer.
++# 3. Try to create, add and attach it; each must fail and say why.
++# 4. Check that every sequential zone is still empty.
++#
++
++verify_runnable "global"
++
++typeset NB=/sys/kernel/config/nullb/zfszoned
++typeset DEV=""
++
++function cleanup
++{
++	poolexists $TESTPOOL && destroy_pool $TESTPOOL
++	rm -f $TEST_BASE_DIR/zoned_vdev
++	if [[ -d $NB ]]; then
++		echo 0 > $NB/power
++		rmdir $NB
++	fi
++}
++
++modprobe null_blk nr_devices=0 2>/dev/null
++[[ -d /sys/kernel/config/nullb ]] || \
++    log_unsupported "null_blk with configfs is not available"
++
++log_assert "A host-managed zoned device is refused."
++log_onexit cleanup
++
++log_must mkdir $NB
++echo 1 > $NB/memory_backed
++echo 512 > $NB/size
++echo 1 > $NB/zoned
++echo 64 > $NB/zone_size
++echo 2 > $NB/zone_nr_conv
++echo 1 > $NB/power || log_unsupported "null_blk does not support zoned"
++block_device_wait
++# Newer null_blk names the disk after the configfs item.
++if [[ -e /sys/block/zfszoned ]]; then
++	DEV=/dev/zfszoned
++else
++	DEV=/dev/nullb$(cat $NB/index)
++fi
++[[ -b $DEV ]] || log_fail "no block device for $NB"
++[[ $(cat /sys/block/${DEV##*/}/queue/zoned) == "host-managed" ]] || \
++    log_fail "$DEV is not host-managed"
++
++# Zone 2 is the first sequential one: 128MiB in.  The rig has to refuse a
++# write that is not at the write pointer, or this test proves nothing.
++log_mustnot dd if=/dev/zero of=$DEV bs=4k count=1 seek=$((128 * 256 + 1)) \
++    oflag=direct
++
++log_must truncate -s $MINVDEVSIZE $TEST_BASE_DIR/zoned_vdev
++for opt in "" "-f"; do
++	log_mustnot zpool create $opt $TESTPOOL $DEV
++	zpool create $opt $TESTPOOL $DEV 2>&1 | \
++	    grep -q "host-managed zoned device" || \
++	    log_fail "zpool create $opt did not name the reason"
++done
++
++log_must zpool create $TESTPOOL $TEST_BASE_DIR/zoned_vdev
++for opt in "" "-f"; do
++	log_mustnot zpool add $opt $TESTPOOL $DEV
++	log_mustnot zpool attach $opt $TESTPOOL $TEST_BASE_DIR/zoned_vdev $DEV
++done
++log_mustnot eval "zpool status -P $TESTPOOL | grep -q $DEV"
++
++# Every sequential zone still has its write pointer at its start.
++typeset busy=$(blkzone report $DEV | grep -v "type: 1(CONVENTIONAL)" | \
++    grep -vc "wptr 0x000000")
++[[ $busy -eq 0 ]] || log_fail "$busy sequential zones were written"
++
++log_pass "A host-managed zoned device is refused."
+-- 
+2.54.0 (Apple Git-157)
+
