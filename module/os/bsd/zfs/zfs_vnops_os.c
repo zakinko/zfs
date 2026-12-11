@@ -5614,6 +5614,81 @@ zfs_netbsd_acl_check(const struct acl *aclp, int is_directory)
 	return (error);
 }
 
+#ifdef VN_LEASE_NOWAIT
+/*
+ * Under aclscope=directory a directory's ACL decides for the files in it,
+ * so a change to it is a change to them, and delegations of them that an
+ * NFSv4 server has handed out must be recalled, as on a change to their
+ * own attributes (vn_lease_break()).  VOP_SETACL() comes with the
+ * directory locked, and the server's state lock is taken outside the
+ * vnode locks, so the recall is started from system_taskq, under
+ * vfs_busy(), and not waited for: a holder giving its delegation back
+ * may look names up in the directory.  Only a file with a vnode can be
+ * delegated, so the vnodes of the mount are all that is looked at.
+ */
+typedef struct zfs_dirscope_recall {
+	struct mount	*zr_mp;
+	uint64_t	zr_dobj;
+} zfs_dirscope_recall_t;
+
+static bool
+zfs_dirscope_recall_vreg(void *arg, vnode_t *vp)
+{
+
+	(void) arg;
+	return (vp->v_type == VREG);
+}
+
+static void
+zfs_dirscope_recall_task(void *arg)
+{
+	zfs_dirscope_recall_t *zr = arg;
+	struct vnode_iterator *marker;
+	zfsvfs_t *zfsvfs;
+	vnode_t *vp;
+	uint64_t parent;
+
+	if (vfs_busy(zr->zr_mp) == 0) {
+		zfsvfs = zr->zr_mp->mnt_data;
+		vfs_vnode_iterator_init(zr->zr_mp, &marker);
+		while ((vp = vfs_vnode_iterator_next(marker,
+		    zfs_dirscope_recall_vreg, NULL)) != NULL) {
+			znode_t *zp = VTOZ(vp);
+
+			if (zp != NULL && zp->z_sa_hdl != NULL &&
+			    sa_lookup(zp->z_sa_hdl, SA_ZPL_PARENT(zfsvfs),
+			    &parent, sizeof (parent)) == 0 &&
+			    parent == zr->zr_dobj)
+				vn_lease_break(vp,
+				    VN_LEASE_WRITE | VN_LEASE_NOWAIT);
+			vrele(vp);
+		}
+		vfs_vnode_iterator_destroy(marker);
+		vfs_unbusy(zr->zr_mp);
+	}
+	vfs_rele(zr->zr_mp);
+	kmem_free(zr, sizeof (*zr));
+}
+
+static void
+zfs_dirscope_recall(vnode_t *dvp)
+{
+	zfs_dirscope_recall_t *zr;
+
+	if (!vn_lease_active())
+		return;
+	zr = kmem_alloc(sizeof (*zr), KM_SLEEP);
+	zr->zr_mp = dvp->v_mount;
+	zr->zr_dobj = VTOZ(dvp)->z_id;
+	vfs_ref(zr->zr_mp);
+	if (taskq_dispatch(system_taskq, zfs_dirscope_recall_task, zr,
+	    TQ_SLEEP) == TASKQID_INVALID) {
+		vfs_rele(zr->zr_mp);
+		kmem_free(zr, sizeof (*zr));
+	}
+}
+#endif
+
 static int
 zfs_netbsd_setacl(void *v)
 {
@@ -5677,6 +5752,11 @@ zfs_netbsd_setacl(void *v)
 	kmem_free(aaclp, aclbsize);
 	if (aclp != ap->a_aclp)
 		kmem_free(aclp, sizeof (*aclp));
+#ifdef VN_LEASE_NOWAIT
+	if (error == 0 && zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    ap->a_vp->v_type == VDIR)
+		zfs_dirscope_recall(ap->a_vp);
+#endif
 
 	/*
 	 * Something that does not know OWNER_RIGHTS@ has rewritten an ACL
