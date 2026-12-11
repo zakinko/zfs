@@ -51,6 +51,24 @@ extern boolean_t vdev_zoned_io_start(zio_t *zio);
 extern void vdev_zoned_io_done(zio_t *zio);
 extern int vdev_zoned_reset(vdev_t *vd, uint64_t offset);
 extern void vdev_zoned_gc_start(spa_t *spa);
+
+typedef void vdev_zoned_remap_cb_t(vdev_t *vd, uint64_t src,
+    uint64_t offset, uint64_t size, void *arg);
+
+extern void vdev_zoned_map_init(vdev_t *vd);
+extern void vdev_zoned_map_fini(vdev_t *vd);
+extern int vdev_zoned_map_load(vdev_t *vd);
+extern void vdev_zoned_map_mark(vdev_t *vd);
+extern uint64_t vdev_zoned_phys_zone(vdev_t *vd, uint64_t msid);
+extern void vdev_zoned_retire(vdev_t *vd, uint64_t msid);
+extern uint64_t vdev_zoned_xlate(vdev_t *lvd, uint64_t offset);
+extern boolean_t vdev_zoned_remap(vdev_t *vd, uint64_t offset,
+    uint64_t size, vdev_zoned_remap_cb_t *cb, void *arg);
+extern boolean_t vdev_zoned_remap_io(zio_t *zio);
+extern void vdev_zoned_map_add(vdev_t *vd, uint64_t msid, uint64_t src,
+    uint64_t len, uint64_t dvdev, uint64_t doff);
+extern void vdev_zoned_map_sync(vdev_t *vd, dmu_tx_t *tx);
+extern void vdev_zoned_rebirth(spa_t *spa);
 extern boolean_t vdev_zoned_bp_seq(spa_t *spa, const blkptr_t *bp);
 
 #ifdef	__cplusplus

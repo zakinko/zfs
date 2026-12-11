@@ -303,7 +303,7 @@ tags = ['functional', 'userquota']
 
 [tests/functional/zoned_dev:Linux]
 tests = ['zoned_dev_report', 'zoned_dev_layout', 'zoned_dev_write', 'zoned_dev_crash', 'zoned_dev_reset',
-    'zoned_dev_gc']
+    'zoned_dev_gc', 'zoned_dev_gc_snap']
 tags = ['functional', 'zoned_dev']
 
 [tests/functional/zvol/zvol_misc:Linux]

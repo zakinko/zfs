@@ -1878,7 +1878,7 @@ metaslab_zoned_alloc(metaslab_t *msp, uint64_t size, uint64_t max_size,
 
 	ASSERT(MUTEX_HELD(&msp->ms_lock));
 
-	if (zfs_range_tree_is_empty(rt))
+	if (zfs_range_tree_is_empty(rt) || msp->ms_zone_retired)
 		return (-1ULL);
 	if (msp->ms_zone_wp == 0 &&
 	    vd->vdev_zone_nopen >= vdev_zoned_max_open(vd))
@@ -1901,6 +1901,21 @@ metaslab_zoned_alloc(metaslab_t *msp, uint64_t size, uint64_t max_size,
 }
 
 static metaslab_ops_t metaslab_zoned_ops = { "zoned", metaslab_zoned_alloc };
+
+/*
+ * A retired metaslab (vdev_zoned.c) whose zone now belongs to another
+ * metaslab no longer counts towards the vdev's space.
+ */
+void
+metaslab_zoned_gone(metaslab_t *msp)
+{
+	ASSERT(MUTEX_HELD(&msp->ms_lock));
+	if (msp->ms_zone_gone)
+		return;
+	msp->ms_zone_gone = B_TRUE;
+	if (!msp->ms_new)
+		metaslab_space_update(msp->ms_group, 0, 0, -msp->ms_size);
+}
 
 metaslab_ops_t *
 metaslab_zoned_allocator(void)
@@ -3211,7 +3226,7 @@ metaslab_fini(metaslab_t *msp)
 	 */
 	if (!msp->ms_new) {
 		metaslab_space_update(mg, -metaslab_allocated_space(msp), 0,
-		    -msp->ms_size);
+		    msp->ms_zone_gone ? 0 : -msp->ms_size);
 	}
 	space_map_close(msp->ms_sm);
 	msp->ms_sm = NULL;
@@ -3717,8 +3732,10 @@ metaslab_weight(metaslab_t *msp, boolean_t nodirty)
 		uint64_t space = msp->ms_size - msp->ms_zone_wp;
 
 		msp->ms_max_size = space;
-		if (space < SPA_MINBLOCKSIZE)
+		if (space < SPA_MINBLOCKSIZE || msp->ms_zone_retired) {
+			msp->ms_max_size = 0;
 			return (0);
+		}
 		weight = space;
 		if (msp->ms_zone_wp != 0)
 			weight += msp->ms_size;
@@ -4066,6 +4083,15 @@ metaslab_should_condense(metaslab_t *msp)
 	ASSERT(msp->ms_loaded);
 	ASSERT(sm != NULL);
 	ASSERT3U(spa_sync_pass(vd->vdev_spa), ==, 1);
+
+	/*
+	 * Condensing writes out everything outside ms_allocatable as
+	 * allocated, which in a written sequential zone takes in the freed
+	 * space below the write pointer.  Its space map is cut short by the
+	 * zone reset anyway.
+	 */
+	if (metaslab_is_zoned(msp) && msp->ms_zone_wp != 0)
+		return (B_FALSE);
 
 	/*
 	 * We always condense metaslabs that are empty and metaslabs for
@@ -4907,9 +4933,17 @@ metaslab_sync_done(metaslab_t *msp, uint64_t txg)
 	    metaslab_allocated_space(msp) == 0);
 	if (zoned_empty && msp->ms_deferspace == 0 &&
 	    msp->ms_allocating_total == msp->ms_allocated_this_txg &&
+	    !msp->ms_zone_gone &&
 	    vdev_zoned_reset(vd, msp->ms_start) == 0) {
 		metaslab_zoned_advance(msp, 0);
-		if (msp->ms_loaded) {
+		if (msp->ms_zone_retired) {
+			/* Its zone becomes a new metaslab (vdev_zoned.c). */
+			if (msp->ms_loaded) {
+				zfs_range_tree_vacate(msp->ms_allocatable,
+				    NULL, NULL);
+			}
+			vd->vdev_zone_reborn = B_TRUE;
+		} else if (msp->ms_loaded) {
 			zfs_range_tree_vacate(msp->ms_allocatable, NULL, NULL);
 			zfs_range_tree_add(msp->ms_allocatable, msp->ms_start,
 			    msp->ms_size);
@@ -5830,6 +5864,17 @@ metaslab_free_impl_cb(uint64_t inner_offset, vdev_t *vd, uint64_t offset,
 		metaslab_free_impl(vd, offset, size, *checkpoint);
 }
 
+static void metaslab_free_impl(vdev_t *vd, uint64_t offset, uint64_t size,
+    boolean_t checkpoint);
+
+static void
+metaslab_free_zoned_cb(vdev_t *vd, uint64_t src, uint64_t offset,
+    uint64_t size, void *arg)
+{
+	(void) src;
+	metaslab_free_impl(vd, offset, size, *(boolean_t *)arg);
+}
+
 static void
 metaslab_free_impl(vdev_t *vd, uint64_t offset, uint64_t size,
     boolean_t checkpoint)
@@ -5855,6 +5900,9 @@ metaslab_free_impl(vdev_t *vd, uint64_t offset, uint64_t size,
 		vdev_indirect_mark_obsolete(vd, offset, size);
 		vd->vdev_ops->vdev_op_remap(vd, offset, size,
 		    metaslab_free_impl_cb, &checkpoint);
+	} else if (vdev_zoned_remap(vd, offset, size,
+	    metaslab_free_zoned_cb, &checkpoint)) {
+		/* Moved out of a retired zone: free the copy. */
 	} else {
 		metaslab_free_concrete(vd, offset, size, checkpoint);
 	}

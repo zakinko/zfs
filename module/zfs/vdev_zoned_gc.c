@@ -33,6 +33,10 @@
  * victims are found by traversing each dataset, from its latest snapshot
  * on, for level 0 file and volume blocks in the victim zones; several
  * victims are collected per pass to share the traversal.
+ *
+ * A zone that is still a victim after such a pass holds blocks that
+ * others refer to.  Those are copied, range by range, to other zones and
+ * the zone is retired, its DVAs remapped to the copies (vdev_zoned.c).
  */
 
 #include <sys/zfs_context.h>
@@ -51,6 +55,10 @@
 #include <sys/dnode.h>
 #include <sys/brt.h>
 #include <sys/zthr.h>
+#include <sys/dsl_synctask.h>
+#include <sys/space_map.h>
+#include <sys/zio.h>
+#include <sys/abd.h>
 
 /*
  * A zone is a victim once garbage is at least this percentage of what has
@@ -103,7 +111,7 @@ zgc_is_victim(metaslab_t *msp)
 {
 	uint64_t pct = zfs_zoned_gc_pct;
 
-	if (pct == 0 || msp->ms_zone_wp == 0)
+	if (pct == 0 || msp->ms_zone_wp == 0 || msp->ms_zone_retired)
 		return (B_FALSE);
 	/* Still being written: leave it to fill up first. */
 	if (msp->ms_zone_wp < msp->ms_size &&
@@ -267,6 +275,187 @@ zgc_rewrite(spa_t *spa, zgc_block_t *b)
 	return (error);
 }
 
+typedef struct zgc_seg {
+	uint64_t	zs_start;
+	uint64_t	zs_end;
+} zgc_seg_t;
+
+typedef struct zgc_segs {
+	zgc_seg_t	*zss_seg;
+	uint64_t	zss_n;
+	uint64_t	zss_cap;
+} zgc_segs_t;
+
+static void
+zgc_seg_add(void *arg, uint64_t start, uint64_t size)
+{
+	zgc_segs_t *ss = arg;
+
+	if (ss->zss_n == ss->zss_cap) {
+		uint64_t cap = MAX(ss->zss_cap * 2, 64);
+		zgc_seg_t *seg = vmem_alloc(cap * sizeof (zgc_seg_t),
+		    KM_SLEEP);
+		if (ss->zss_cap != 0) {
+			memcpy(seg, ss->zss_seg, ss->zss_n * sizeof (zgc_seg_t));
+			vmem_free(ss->zss_seg, ss->zss_cap * sizeof (zgc_seg_t));
+		}
+		ss->zss_seg = seg;
+		ss->zss_cap = cap;
+	}
+	ss->zss_seg[ss->zss_n].zs_start = start;
+	ss->zss_seg[ss->zss_n].zs_end = start + size;
+	ss->zss_n++;
+}
+
+/* Copy [off, off + len) of tvd to a new allocation; 0 or an error. */
+static int
+zgc_copy(spa_t *spa, vdev_t *tvd, uint64_t msid, uint64_t off,
+    uint64_t len, uint64_t txg)
+{
+	blkptr_t bp;
+	zio_alloc_list_t zal;
+	int error;
+
+	BP_ZERO(&bp);
+	metaslab_trace_init(&zal);
+	error = metaslab_alloc(spa, spa_zoned_class(spa), len, &bp, 1, txg,
+	    NULL, 0, &zal, 0, NULL);
+	if (error != 0) {
+		error = metaslab_alloc(spa, spa_normal_class(spa), len, &bp,
+		    1, txg, NULL, 0, &zal, 0, NULL);
+	}
+	metaslab_trace_fini(&zal);
+	if (error != 0)
+		return (error);
+
+	const dva_t *dva = &bp.blk_dva[0];
+	vdev_t *dvd = vdev_lookup_top(spa, DVA_GET_VDEV(dva));
+	abd_t *abd = abd_alloc_for_io(len, B_FALSE);
+
+	zio_t *rio = zio_root(spa, NULL, NULL, ZIO_FLAG_CANFAIL);
+	zio_nowait(zio_vdev_child_io(rio, NULL, tvd, off, abd, len,
+	    ZIO_TYPE_READ, ZIO_PRIORITY_REMOVAL, 0, NULL, NULL));
+	error = zio_wait(rio);
+	if (error == 0) {
+		zio_t *wio = zio_root(spa, NULL, NULL, ZIO_FLAG_CANFAIL);
+		zio_nowait(zio_vdev_child_io(wio, NULL, dvd,
+		    DVA_GET_OFFSET(dva), abd, len, ZIO_TYPE_WRITE,
+		    ZIO_PRIORITY_REMOVAL, 0, NULL, NULL));
+		error = zio_wait(wio);
+	}
+	abd_free(abd);
+	if (error != 0) {
+		metaslab_free_concrete(dvd, DVA_GET_OFFSET(dva),
+		    DVA_GET_ASIZE(dva), B_FALSE);
+		return (error);
+	}
+	vdev_zoned_map_add(tvd, msid, off, len, DVA_GET_VDEV(dva),
+	    DVA_GET_OFFSET(dva));
+	return (0);
+}
+
+/*
+ * Syncing context: copy what is still allocated in a victim zone out of
+ * it, remap it, retire the zone and free the originals.  The frees and
+ * the retirement go into the same txg as the copies' allocations.
+ */
+static void
+zgc_retire_sync(void *arg, dmu_tx_t *tx)
+{
+	zgc_victim_t *v = arg;
+	spa_t *spa = dmu_tx_pool(tx)->dp_spa;
+	uint64_t txg = dmu_tx_get_txg(tx);
+	zgc_segs_t ss = { 0 };
+
+	spa_config_enter(spa, SCL_ALLOC | SCL_VDEV, FTAG, RW_READER);
+	vdev_t *tvd = vdev_lookup_top(spa, v->zv_vdev);
+	uint64_t msid = v->zv_start >> tvd->vdev_ms_shift;
+	metaslab_t *msp = tvd->vdev_ms[msid];
+
+	mutex_enter(&msp->ms_lock);
+	if (msp->ms_zone_retired || msp->ms_deferspace != 0 ||
+	    msp->ms_allocating_total != 0 || msp->ms_sm == NULL ||
+	    spa_has_checkpoint(spa)) {
+		mutex_exit(&msp->ms_lock);
+		spa_config_exit(spa, SCL_ALLOC | SCL_VDEV, FTAG);
+		return;
+	}
+	/* What is allocated: the space map and what has not reached it. */
+	zfs_range_tree_t *live = zfs_range_tree_create(NULL, ZFS_RANGE_SEG64,
+	    NULL, 0, 0);
+	VERIFY0(space_map_load(msp->ms_sm, live, SM_ALLOC));
+	zfs_range_tree_walk(msp->ms_unflushed_allocs, zfs_range_tree_add,
+	    live);
+	zfs_range_tree_walk(msp->ms_unflushed_frees, zfs_range_tree_remove,
+	    live);
+	zfs_range_tree_walk(msp->ms_freeing, zfs_range_tree_remove, live);
+	zfs_range_tree_walk(msp->ms_freed, zfs_range_tree_remove, live);
+	zfs_range_tree_walk(live, zgc_seg_add, &ss);
+	zfs_range_tree_vacate(live, NULL, NULL);
+	msp->ms_zone_retired = B_TRUE;
+	mutex_exit(&msp->ms_lock);
+	vdev_zoned_retire(tvd, msid);
+
+	uint64_t copied = 0;
+	for (uint64_t i = 0; i < ss.zss_n; i++) {
+		for (uint64_t off = ss.zss_seg[i].zs_start;
+		    off < ss.zss_seg[i].zs_end; ) {
+			uint64_t len = MIN(ss.zss_seg[i].zs_end - off,
+			    SPA_MAXBLOCKSIZE);
+			int error = zgc_copy(spa, tvd, msid, off, len, txg);
+			if (error != 0) {
+				/* Left where it was; still read from there. */
+				zfs_dbgmsg("zoned gc: copy of %llu+%llu "
+				    "failed, error %d", (u_longlong_t)off,
+				    (u_longlong_t)len, error);
+			} else {
+				copied += len;
+			}
+			off += len;
+		}
+	}
+
+	/*
+	 * Free the originals, except what was freed while being copied:
+	 * that reached the zone itself, and its copy stays allocated.
+	 */
+	mutex_enter(&msp->ms_lock);
+	for (uint64_t i = 0; i < ss.zss_n; i++) {
+		zfs_range_tree_add(live, ss.zss_seg[i].zs_start,
+		    ss.zss_seg[i].zs_end - ss.zss_seg[i].zs_start);
+	}
+	zfs_range_tree_walk(msp->ms_freeing, zfs_range_tree_remove, live);
+	mutex_exit(&msp->ms_lock);
+	ss.zss_n = 0;
+	zfs_range_tree_walk(live, zgc_seg_add, &ss);
+	zfs_range_tree_vacate(live, NULL, NULL);
+	zfs_range_tree_destroy(live);
+	for (uint64_t i = 0; i < ss.zss_n; i++) {
+		metaslab_free_concrete(tvd, ss.zss_seg[i].zs_start,
+		    ss.zss_seg[i].zs_end - ss.zss_seg[i].zs_start, B_FALSE);
+	}
+	if (ss.zss_cap != 0)
+		vmem_free(ss.zss_seg, ss.zss_cap * sizeof (zgc_seg_t));
+
+	vdev_zoned_map_sync(tvd, tx);
+	spa_config_exit(spa, SCL_ALLOC | SCL_VDEV, FTAG);
+	zfs_dbgmsg("zoned gc: vdev %llu metaslab %llu retired, %llu bytes "
+	    "moved", (u_longlong_t)v->zv_vdev, (u_longlong_t)msid,
+	    (u_longlong_t)copied);
+}
+
+static boolean_t
+zgc_reborn_pending(spa_t *spa)
+{
+	vdev_t *rvd = spa->spa_root_vdev;
+
+	for (uint64_t c = 0; c < rvd->vdev_children; c++) {
+		if (rvd->vdev_child[c]->vdev_zone_reborn)
+			return (B_TRUE);
+	}
+	return (B_FALSE);
+}
+
 static boolean_t
 zgc_check(void *arg, zthr_t *zthr)
 {
@@ -275,8 +464,8 @@ zgc_check(void *arg, zthr_t *zthr)
 	zgc_victim_t v;
 
 	return (zfs_zoned_gc_pct != 0 && spa_writeable(spa) &&
-	    spa->spa_zoned_class->mc_groups != 0 &&
-	    !spa_suspended(spa) && zgc_find_victims(spa, &v, 1) != 0);
+	    spa->spa_zoned_class->mc_groups != 0 && !spa_suspended(spa) &&
+	    (zgc_reborn_pending(spa) || zgc_find_victims(spa, &v, 1) != 0));
 }
 
 static void
@@ -313,7 +502,35 @@ zgc_work(void *arg, zthr_t *zthr)
 		atomic_add_64(&zfs_zoned_gc_zones, za.za_nvictims);
 		zfs_dbgmsg("zoned gc: %d zones, %llu blocks rewritten",
 		    za.za_nvictims, (u_longlong_t)n);
+
+		/*
+		 * A victim that stays one after a pass of its own holds
+		 * blocks the rewrite cannot move: copy and retire it.
+		 */
+		for (int i = 0; i < za.za_nvictims && !zthr_iscancelled(zthr);
+		    i++) {
+			zgc_victim_t *v = &za.za_victims[i];
+			boolean_t retire = B_FALSE;
+
+			spa_config_enter(spa, SCL_ALLOC, FTAG, RW_READER);
+			vdev_t *tvd = vdev_lookup_top(spa, v->zv_vdev);
+			metaslab_t *msp =
+			    tvd->vdev_ms[v->zv_start >> tvd->vdev_ms_shift];
+			mutex_enter(&msp->ms_lock);
+			if (zgc_is_victim(msp) && ++msp->ms_zone_gc_tries > 1)
+				retire = B_TRUE;
+			mutex_exit(&msp->ms_lock);
+			spa_config_exit(spa, SCL_ALLOC, FTAG);
+			if (retire) {
+				(void) dsl_sync_task(spa_name(spa), NULL,
+				    zgc_retire_sync, v, 0,
+				    ZFS_SPACE_CHECK_NONE);
+			}
+		}
 	}
+
+	if (zgc_reborn_pending(spa) && !zthr_iscancelled(zthr))
+		vdev_zoned_rebirth(spa);
 
 	list_destroy(&za.za_blocks);
 	mutex_destroy(&za.za_lock);

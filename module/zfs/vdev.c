@@ -417,6 +417,23 @@ vdev_get_min_asize(vdev_t *vd)
 	 * The top-level vdev just returns the allocatable size rounded
 	 * to the nearest metaslab.
 	 */
+	if (vd == vd->vdev_top && vd->vdev_zone_shift != 0) {
+		/*
+		 * Retired zones grow a zoned vdev's allocatable size past
+		 * its disks (vdev_zoned.c); they need only hold its zones.
+		 */
+		uint64_t nz = 0;
+		for (uint64_t c = 0; c < vd->vdev_children; c++)
+			nz = MAX(nz, vd->vdev_child[c]->vdev_nzones);
+		if (vd->vdev_ops->vdev_op_leaf)
+			nz = vd->vdev_nzones;
+		if (nz != 0) {
+			return (MIN(vd->vdev_asize, (nz -
+			    (vdev_label_start_size(vd->vdev_ops->vdev_op_leaf ?
+			    vd : vd->vdev_child[0]) >> vd->vdev_zone_shift)) <<
+			    vd->vdev_zone_shift));
+		}
+	}
 	if (vd == vd->vdev_top)
 		return (P2ALIGN_TYPED(vd->vdev_asize, 1ULL << vd->vdev_ms_shift,
 		    uint64_t));
@@ -831,6 +848,7 @@ vdev_alloc_common(spa_t *spa, uint_t id, uint64_t guid, vdev_ops_t *ops)
 	    offsetof(struct vdev, vdev_dtl_node));
 	vd->vdev_stat.vs_timestamp = gethrtime();
 	vdev_queue_init(vd);
+	vdev_zoned_map_init(vd);
 
 	return (vd);
 }
@@ -1259,6 +1277,7 @@ vdev_free(vdev_t *vd)
 	 */
 	vdev_queue_fini(vd);
 	vdev_zoned_free(vd);
+	vdev_zoned_map_fini(vd);
 
 	if (vd->vdev_path)
 		spa_strfree(vd->vdev_path);
@@ -4244,7 +4263,9 @@ vdev_load(vdev_t *vd)
 			return (SET_ERROR(ENXIO));
 		}
 
-		error = vdev_metaslab_init(vd, 0);
+		error = vdev_zoned_map_load(vd);
+		if (error == 0)
+			error = vdev_metaslab_init(vd, 0);
 		if (error != 0) {
 			vdev_dbgmsg(vd, "vdev_load: metaslab_init failed "
 			    "[error=%d]", error);
@@ -4252,6 +4273,7 @@ vdev_load(vdev_t *vd)
 			    VDEV_AUX_CORRUPT_DATA);
 			return (error);
 		}
+		vdev_zoned_map_mark(vd);
 
 		uint64_t checkpoint_sm_obj;
 		error = vdev_checkpoint_sm_object(vd, &checkpoint_sm_obj);

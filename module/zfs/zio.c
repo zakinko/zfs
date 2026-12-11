@@ -1676,7 +1676,8 @@ zio_vdev_child_io(zio_t *pio, blkptr_t *bp, vdev_t *vd, uint64_t offset,
 
 	if (vd->vdev_ops->vdev_op_leaf) {
 		ASSERT0(vd->vdev_children);
-		offset += vdev_label_start_size(vd);
+		offset = vdev_zoned_xlate(vd, offset) +
+		    vdev_label_start_size(vd);
 	}
 
 	flags |= ZIO_VDEV_CHILD_FLAGS(pio);
@@ -5192,6 +5193,12 @@ zio_vdev_io_start(zio_t *zio)
 	}
 
 	ASSERT3P(zio->io_logical, !=, zio);
+
+	/* Blocks moved out of a retired zone (vdev_zoned.c). */
+	if (vd == vd->vdev_top && avl_numnodes(&vd->vdev_zone_remaps) != 0 &&
+	    vdev_zoned_remap_io(zio))
+		return (NULL);
+
 	if (zio->io_type == ZIO_TYPE_WRITE) {
 		ASSERT(spa->spa_trust_config);
 

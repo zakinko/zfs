@@ -34,6 +34,12 @@
 #include <sys/metaslab_impl.h>
 #include <sys/zio.h>
 #include <sys/abd.h>
+#include <sys/zap.h>
+#include <sys/dmu.h>
+#include <sys/dmu_tx.h>
+#include <sys/dsl_pool.h>
+#include <sys/dsl_synctask.h>
+#include <sys/txg.h>
 #include <sys/fs/zfs.h>
 
 /*
@@ -440,9 +446,7 @@ vdev_zoned_ms_seq(vdev_t *tvd, uint64_t msid)
 	if (tvd->vdev_zone_shift == 0)
 		return (B_FALSE);
 
-	uint64_t shift = tvd->vdev_zone_shift;
-	uint64_t z = msid +
-	    (MAX(VDEV_LABEL_START_SIZE, 1ULL << shift) >> shift);
+	uint64_t z = vdev_zoned_phys_zone(tvd, msid);
 
 	for (uint_t i = 0; i < tvd->vdev_zone_nconv; i += 2) {
 		if (z >= tvd->vdev_zone_conv[i] &&
@@ -494,7 +498,7 @@ vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
 			if (g == NULL)
 				continue;
 			uint64_t start = vdev_label_start_size(lvd) +
-			    (msid << tvd->vdev_ms_shift);
+			    vdev_zoned_xlate(lvd, msid << tvd->vdev_ms_shift);
 			uint64_t z = start >> lvd->vdev_zone_shift;
 			if (z >= g->vzg_nzones)
 				continue;
@@ -580,8 +584,8 @@ vdev_zoned_fill(vdev_t *tvd, uint64_t offset, uint64_t size)
 
 		if (lvd->vdev_zgate == NULL)
 			continue;
-		vdev_zoned_fill_leaf(lvd, offset + vdev_label_start_size(lvd),
-		    size);
+		vdev_zoned_fill_leaf(lvd, vdev_zoned_xlate(lvd, offset) +
+		    vdev_label_start_size(lvd), size);
 	}
 }
 
@@ -747,7 +751,8 @@ vdev_zoned_reset(vdev_t *tvd, uint64_t offset)
 
 			if (g == NULL)
 				continue;
-			uint64_t start = offset + vdev_label_start_size(lvd);
+			uint64_t start = vdev_zoned_xlate(lvd, offset) +
+			    vdev_label_start_size(lvd);
 			uint64_t z = start >> lvd->vdev_zone_shift;
 			if (z >= g->vzg_nzones)
 				continue;
@@ -814,3 +819,480 @@ ZFS_MODULE_PARAM(zfs, zfs_, zoned_enabled, INT, ZMOD_RW,
 
 ZFS_MODULE_PARAM(zfs, zfs_, zoned_max_open, UINT, ZMOD_RW,
 	"Most sequential zones of a vdev to write to at once");
+
+/*
+ * ==========================================================================
+ * Logical zones (GC stage 2)
+ *
+ * The live blocks of a zone that the rewrite of vdev_zoned_gc.c cannot
+ * move, because a snapshot, a clone or the dedup table holds them, are
+ * copied to other zones instead, and their old DVAs are remapped to the
+ * copies, the way device removal remaps a whole vdev.  The zone's
+ * metaslab is then retired: it is never allocated from again, so its
+ * DVAs are never handed out twice, and offset-keyed tables such as the
+ * BRT stay right.  Once the zone is reset its physical zone becomes a new
+ * metaslab at the end of the vdev, with a new logical zone number; the
+ * vdev's allocatable size grows by a zone and its capacity stays the
+ * same.
+ *
+ * vdev_zone_l2p maps each metaslab to its physical zone (identity until
+ * the first retirement), with ZONE_L2P_RETIRED set on a retired one and
+ * ZONE_L2P_NONE once its zone has been reused.  vdev_zone_remaps holds,
+ * per retired metaslab, the moved ranges in source order.  Both are kept
+ * in one MOS object named from the top-level vdev's ZAP, and read before
+ * the metaslabs are created.
+ * ==========================================================================
+ */
+
+#define	ZONE_L2P_RETIRED	(1ULL << 63)
+#define	ZONE_L2P_NONE		UINT64_MAX
+#define	VDEV_TOP_ZAP_ZONED_MAP	"org.openzfs:zoned_map"
+#define	ZONE_REMAP_WORDS	4	/* src, len, dst vdev, dst offset */
+
+typedef struct vdev_zone_remap {
+	avl_node_t	vzr_node;
+	uint64_t	vzr_msid;
+	uint64_t	vzr_n;
+	uint64_t	vzr_cap;
+	uint64_t	*vzr_ent;
+} vdev_zone_remap_t;
+
+static int
+vdev_zone_remap_compare(const void *a, const void *b)
+{
+	const vdev_zone_remap_t *ra = a, *rb = b;
+
+	return (TREE_CMP(ra->vzr_msid, rb->vzr_msid));
+}
+
+void
+vdev_zoned_map_init(vdev_t *vd)
+{
+	rw_init(&vd->vdev_zone_map_lock, NULL, RW_DEFAULT, NULL);
+	avl_create(&vd->vdev_zone_remaps, vdev_zone_remap_compare,
+	    sizeof (vdev_zone_remap_t), offsetof(vdev_zone_remap_t, vzr_node));
+}
+
+void
+vdev_zoned_map_fini(vdev_t *vd)
+{
+	vdev_zone_remap_t *r;
+	void *cookie = NULL;
+
+	while ((r = avl_destroy_nodes(&vd->vdev_zone_remaps, &cookie)) !=
+	    NULL) {
+		if (r->vzr_cap != 0) {
+			vmem_free(r->vzr_ent, r->vzr_cap * ZONE_REMAP_WORDS *
+			    sizeof (uint64_t));
+		}
+		kmem_free(r, sizeof (*r));
+	}
+	avl_destroy(&vd->vdev_zone_remaps);
+	if (vd->vdev_zone_l2p != NULL) {
+		vmem_free(vd->vdev_zone_l2p,
+		    vd->vdev_zone_nl2p * sizeof (uint64_t));
+	}
+	vd->vdev_zone_l2p = NULL;
+	vd->vdev_zone_nl2p = 0;
+	rw_destroy(&vd->vdev_zone_map_lock);
+}
+
+/* Zones before DVA 0 (vdev_label_start_size()). */
+static uint64_t
+vdev_zoned_start_zones(vdev_t *tvd)
+{
+	uint64_t shift = tvd->vdev_zone_shift;
+
+	return (MAX(VDEV_LABEL_START_SIZE, 1ULL << shift) >> shift);
+}
+
+/* The physical zone of metaslab msid.  Called with the map lock held. */
+static uint64_t
+vdev_zoned_phys_locked(vdev_t *tvd, uint64_t msid)
+{
+	if (tvd->vdev_zone_l2p != NULL && msid < tvd->vdev_zone_nl2p)
+		return (tvd->vdev_zone_l2p[msid] & ~ZONE_L2P_RETIRED);
+	return (msid + vdev_zoned_start_zones(tvd));
+}
+
+uint64_t
+vdev_zoned_phys_zone(vdev_t *tvd, uint64_t msid)
+{
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	uint64_t z = vdev_zoned_phys_locked(tvd, msid);
+	rw_exit(&tvd->vdev_zone_map_lock);
+	return (z);
+}
+
+/* Set the l2p entry of msid, growing the table as an identity map. */
+static void
+vdev_zoned_l2p_set(vdev_t *tvd, uint64_t msid, uint64_t val)
+{
+	ASSERT(RW_WRITE_HELD(&tvd->vdev_zone_map_lock));
+
+	if (msid >= tvd->vdev_zone_nl2p) {
+		uint64_t n = MAX(msid + 1, tvd->vdev_ms_count);
+		uint64_t *l2p = vmem_alloc(n * sizeof (uint64_t), KM_SLEEP);
+
+		for (uint64_t m = 0; m < n; m++) {
+			l2p[m] = m < tvd->vdev_zone_nl2p ?
+			    tvd->vdev_zone_l2p[m] :
+			    m + vdev_zoned_start_zones(tvd);
+		}
+		if (tvd->vdev_zone_l2p != NULL) {
+			vmem_free(tvd->vdev_zone_l2p,
+			    tvd->vdev_zone_nl2p * sizeof (uint64_t));
+		}
+		tvd->vdev_zone_l2p = l2p;
+		tvd->vdev_zone_nl2p = n;
+	}
+	tvd->vdev_zone_l2p[msid] = val;
+}
+
+/*
+ * The offset on a leaf, past the labels, of a DVA offset of its zoned
+ * top-level vdev.
+ */
+uint64_t
+vdev_zoned_xlate(vdev_t *lvd, uint64_t offset)
+{
+	vdev_t *tvd = lvd->vdev_top;
+
+	if (tvd == NULL || tvd->vdev_zone_l2p == NULL)
+		return (offset);
+
+	uint64_t shift = tvd->vdev_zone_shift;
+	uint64_t msid = offset >> shift;
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	uint64_t z = vdev_zoned_phys_locked(tvd, msid);
+	rw_exit(&tvd->vdev_zone_map_lock);
+	ASSERT3U(z, !=, ZONE_L2P_NONE & ~ZONE_L2P_RETIRED);
+	return (((z - vdev_zoned_start_zones(tvd)) << shift) +
+	    (offset & ((1ULL << shift) - 1)));
+}
+
+void
+vdev_zoned_retire(vdev_t *tvd, uint64_t msid)
+{
+	rw_enter(&tvd->vdev_zone_map_lock, RW_WRITER);
+	vdev_zoned_l2p_set(tvd, msid,
+	    vdev_zoned_phys_locked(tvd, msid) | ZONE_L2P_RETIRED);
+	rw_exit(&tvd->vdev_zone_map_lock);
+}
+
+void
+vdev_zoned_map_add(vdev_t *tvd, uint64_t msid, uint64_t src, uint64_t len,
+    uint64_t dvdev, uint64_t doff)
+{
+	vdev_zone_remap_t key = { .vzr_msid = msid }, *r;
+
+	rw_enter(&tvd->vdev_zone_map_lock, RW_WRITER);
+	if ((r = avl_find(&tvd->vdev_zone_remaps, &key, NULL)) == NULL) {
+		r = kmem_zalloc(sizeof (*r), KM_SLEEP);
+		r->vzr_msid = msid;
+		avl_add(&tvd->vdev_zone_remaps, r);
+	}
+	if (r->vzr_n == r->vzr_cap) {
+		uint64_t cap = MAX(r->vzr_cap * 2, 64);
+		uint64_t *ent = vmem_alloc(cap * ZONE_REMAP_WORDS *
+		    sizeof (uint64_t), KM_SLEEP);
+		if (r->vzr_cap != 0) {
+			memcpy(ent, r->vzr_ent, r->vzr_n * ZONE_REMAP_WORDS *
+			    sizeof (uint64_t));
+			vmem_free(r->vzr_ent, r->vzr_cap * ZONE_REMAP_WORDS *
+			    sizeof (uint64_t));
+		}
+		r->vzr_ent = ent;
+		r->vzr_cap = cap;
+	}
+	uint64_t *e = &r->vzr_ent[r->vzr_n * ZONE_REMAP_WORDS];
+	ASSERT(r->vzr_n == 0 || src >= e[-4] + e[-3]);
+	e[0] = src;
+	e[1] = len;
+	e[2] = dvdev;
+	e[3] = doff;
+	r->vzr_n++;
+	rw_exit(&tvd->vdev_zone_map_lock);
+}
+
+/*
+ * Call cb for each moved piece of [offset, offset + size) of a retired
+ * metaslab.  B_FALSE if nothing in it has been moved.
+ */
+boolean_t
+vdev_zoned_remap(vdev_t *tvd, uint64_t offset, uint64_t size,
+    vdev_zoned_remap_cb_t *cb, void *arg)
+{
+	vdev_zone_remap_t key, *r;
+	boolean_t found = B_FALSE;
+
+	if (tvd->vdev_zone_shift == 0 ||
+	    avl_numnodes(&tvd->vdev_zone_remaps) == 0)
+		return (B_FALSE);
+
+	key.vzr_msid = offset >> tvd->vdev_ms_shift;
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	if ((r = avl_find(&tvd->vdev_zone_remaps, &key, NULL)) == NULL) {
+		rw_exit(&tvd->vdev_zone_map_lock);
+		return (B_FALSE);
+	}
+
+	/* The first entry that ends past offset. */
+	uint64_t lo = 0, hi = r->vzr_n;
+	while (lo < hi) {
+		uint64_t mid = (lo + hi) / 2;
+		uint64_t *e = &r->vzr_ent[mid * ZONE_REMAP_WORDS];
+		if (e[0] + e[1] <= offset)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	for (uint64_t i = lo; i < r->vzr_n; i++) {
+		uint64_t *e = &r->vzr_ent[i * ZONE_REMAP_WORDS];
+		if (e[0] >= offset + size)
+			break;
+		uint64_t s = MAX(offset, e[0]);
+		uint64_t end = MIN(offset + size, e[0] + e[1]);
+		vdev_t *dvd = vdev_lookup_top(tvd->vdev_spa, e[2]);
+
+		found = B_TRUE;
+		if (dvd != NULL)
+			cb(dvd, s, e[3] + (s - e[0]), end - s, arg);
+	}
+	rw_exit(&tvd->vdev_zone_map_lock);
+	return (found);
+}
+
+static void
+vdev_zoned_remap_child_done(zio_t *zio)
+{
+	abd_free(zio->io_abd);
+}
+
+static void
+vdev_zoned_remap_read_cb(vdev_t *dvd, uint64_t src, uint64_t offset,
+    uint64_t size, void *arg)
+{
+	zio_t *zio = arg;
+
+	zio_nowait(zio_vdev_child_io(zio, NULL, dvd, offset,
+	    abd_get_offset_size(zio->io_abd, src - zio->io_offset, size),
+	    size, ZIO_TYPE_READ, zio->io_priority, 0,
+	    vdev_zoned_remap_child_done, NULL));
+}
+
+static void
+vdev_zoned_remap_nop_cb(vdev_t *dvd, uint64_t src, uint64_t offset,
+    uint64_t size, void *arg)
+{
+	(void) dvd, (void) src, (void) offset, (void) size, (void) arg;
+}
+
+/*
+ * Called from zio_vdev_io_start() for a zio to a zoned top-level vdev.
+ * A read of moved blocks is sent to where they were moved; a repair
+ * write there is dropped, since the copy is what is read.  B_FALSE if
+ * the zio is not for moved blocks.
+ */
+boolean_t
+vdev_zoned_remap_io(zio_t *zio)
+{
+	vdev_t *tvd = zio->io_vd;
+
+	if (zio->io_type == ZIO_TYPE_READ) {
+		if (!vdev_zoned_remap(tvd, zio->io_offset, zio->io_size,
+		    vdev_zoned_remap_read_cb, zio))
+			return (B_FALSE);
+		zio_execute(zio);
+		return (B_TRUE);
+	}
+	if (zio->io_type == ZIO_TYPE_WRITE &&
+	    vdev_zoned_remap(tvd, zio->io_offset, zio->io_size,
+	    vdev_zoned_remap_nop_cb, NULL)) {
+		zio_vdev_io_bypass(zio);
+		zio_execute(zio);
+		return (B_TRUE);
+	}
+	return (B_FALSE);
+}
+
+/*
+ * The MOS object: [n l2p] [l2p ...] then, per moved range,
+ * [msid src len dst-vdev dst-offset].
+ */
+void
+vdev_zoned_map_sync(vdev_t *tvd, dmu_tx_t *tx)
+{
+	spa_t *spa = tvd->vdev_spa;
+	objset_t *mos = spa->spa_meta_objset;
+	uint64_t obj = 0, words;
+
+	ASSERT(dmu_tx_is_syncing(tx));
+	if (tvd->vdev_top_zap == 0)
+		return;
+
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	words = 1 + tvd->vdev_zone_nl2p;
+	for (vdev_zone_remap_t *r = avl_first(&tvd->vdev_zone_remaps);
+	    r != NULL; r = AVL_NEXT(&tvd->vdev_zone_remaps, r))
+		words += r->vzr_n * (1 + ZONE_REMAP_WORDS);
+	uint64_t *buf = vmem_alloc(words * sizeof (uint64_t), KM_SLEEP);
+	uint64_t w = 0;
+	buf[w++] = tvd->vdev_zone_nl2p;
+	for (uint64_t m = 0; m < tvd->vdev_zone_nl2p; m++)
+		buf[w++] = tvd->vdev_zone_l2p[m];
+	for (vdev_zone_remap_t *r = avl_first(&tvd->vdev_zone_remaps);
+	    r != NULL; r = AVL_NEXT(&tvd->vdev_zone_remaps, r)) {
+		for (uint64_t i = 0; i < r->vzr_n; i++) {
+			buf[w++] = r->vzr_msid;
+			memcpy(&buf[w], &r->vzr_ent[i * ZONE_REMAP_WORDS],
+			    ZONE_REMAP_WORDS * sizeof (uint64_t));
+			w += ZONE_REMAP_WORDS;
+		}
+	}
+	rw_exit(&tvd->vdev_zone_map_lock);
+
+	if (zap_lookup(mos, tvd->vdev_top_zap, VDEV_TOP_ZAP_ZONED_MAP,
+	    sizeof (obj), 1, &obj) != 0) {
+		obj = dmu_object_alloc(mos, DMU_OTN_UINT64_METADATA,
+		    SPA_OLD_MAXBLOCKSIZE, DMU_OT_NONE, 0, tx);
+		VERIFY0(zap_add(mos, tvd->vdev_top_zap,
+		    VDEV_TOP_ZAP_ZONED_MAP, sizeof (obj), 1, &obj, tx));
+	}
+	VERIFY0(dmu_free_range(mos, obj, 0, DMU_OBJECT_END, tx));
+	dmu_write(mos, obj, 0, words * sizeof (uint64_t), buf, tx);
+	vmem_free(buf, words * sizeof (uint64_t));
+}
+
+int
+vdev_zoned_map_load(vdev_t *tvd)
+{
+	spa_t *spa = tvd->vdev_spa;
+	objset_t *mos = spa->spa_meta_objset;
+	dmu_object_info_t doi;
+	uint64_t obj;
+	int error;
+
+	if (tvd->vdev_zone_shift == 0 || tvd->vdev_top_zap == 0)
+		return (0);
+	error = zap_lookup(mos, tvd->vdev_top_zap, VDEV_TOP_ZAP_ZONED_MAP,
+	    sizeof (obj), 1, &obj);
+	if (error == ENOENT)
+		return (0);
+	if (error != 0 || (error = dmu_object_info(mos, obj, &doi)) != 0)
+		return (error);
+
+	uint64_t size = doi.doi_max_offset;
+	if (size < sizeof (uint64_t))
+		return (0);
+	uint64_t *buf = vmem_alloc(size, KM_SLEEP);
+	if ((error = dmu_read(mos, obj, 0, size, buf, DMU_READ_PREFETCH)) ==
+	    0) {
+		uint64_t words = size / sizeof (uint64_t), w = 1;
+		uint64_t n = MIN(buf[0], words - 1);
+
+		rw_enter(&tvd->vdev_zone_map_lock, RW_WRITER);
+		for (uint64_t m = 0; m < n; m++)
+			vdev_zoned_l2p_set(tvd, m, buf[w++]);
+		rw_exit(&tvd->vdev_zone_map_lock);
+		while (w + 1 + ZONE_REMAP_WORDS <= words) {
+			uint64_t *e = &buf[w];
+			if (e[2] == 0)	/* zeros past the last entry */
+				break;
+			vdev_zoned_map_add(tvd, e[0], e[1], e[2], e[3], e[4]);
+			w += 1 + ZONE_REMAP_WORDS;
+		}
+	}
+	vmem_free(buf, size);
+	return (error);
+}
+
+/* Once the metaslabs exist, mark the retired ones. */
+void
+vdev_zoned_map_mark(vdev_t *tvd)
+{
+	rw_enter(&tvd->vdev_zone_map_lock, RW_READER);
+	for (uint64_t m = 0; m < tvd->vdev_zone_nl2p &&
+	    m < tvd->vdev_ms_count; m++) {
+		uint64_t v = tvd->vdev_zone_l2p[m];
+		metaslab_t *msp = tvd->vdev_ms[m];
+
+		if (!(v & ZONE_L2P_RETIRED))
+			continue;
+		mutex_enter(&msp->ms_lock);
+		msp->ms_zone_retired = B_TRUE;
+		if (v == ZONE_L2P_NONE)
+			metaslab_zoned_gone(msp);
+		else if (msp->ms_zone_wp == 0)
+			tvd->vdev_zone_reborn = B_TRUE;
+		mutex_exit(&msp->ms_lock);
+	}
+	rw_exit(&tvd->vdev_zone_map_lock);
+}
+
+static void
+vdev_zoned_map_sync_task(void *arg, dmu_tx_t *tx)
+{
+	vdev_zoned_map_sync(arg, tx);
+}
+
+/*
+ * Give the physical zones of retired metaslabs that have been reset new
+ * metaslabs at the end of their vdevs.  Open context.
+ */
+void
+vdev_zoned_rebirth(spa_t *spa)
+{
+	vdev_t *rvd = spa->spa_root_vdev;
+	dsl_pool_t *dp = spa_get_dsl(spa);
+	uint64_t txg = 0;
+
+	spa_config_enter(spa, SCL_ALL, FTAG, RW_WRITER);
+	for (uint64_t c = 0; c < rvd->vdev_children; c++) {
+		vdev_t *tvd = rvd->vdev_child[c];
+		uint64_t oldc = tvd->vdev_ms_count, n = 0;
+
+		if (!tvd->vdev_zone_reborn)
+			continue;
+		tvd->vdev_zone_reborn = B_FALSE;
+		if (txg == 0)
+			txg = spa_last_synced_txg(spa) + 1;
+
+		for (uint64_t m = 0; m < oldc; m++) {
+			metaslab_t *msp = tvd->vdev_ms[m];
+
+			mutex_enter(&msp->ms_lock);
+			boolean_t reuse = (msp->ms_zone_retired &&
+			    !msp->ms_zone_gone && msp->ms_zone_wp == 0);
+			if (reuse)
+				metaslab_zoned_gone(msp);
+			mutex_exit(&msp->ms_lock);
+			if (!reuse)
+				continue;
+
+			rw_enter(&tvd->vdev_zone_map_lock, RW_WRITER);
+			uint64_t z = vdev_zoned_phys_locked(tvd, m);
+			vdev_zoned_l2p_set(tvd, m, ZONE_L2P_NONE);
+			vdev_zoned_l2p_set(tvd, oldc + n, z);
+			rw_exit(&tvd->vdev_zone_map_lock);
+			zfs_dbgmsg("zoned: vdev %llu zone %llu: metaslab %llu "
+			    "retired, now metaslab %llu",
+			    (u_longlong_t)tvd->vdev_id, (u_longlong_t)z,
+			    (u_longlong_t)m, (u_longlong_t)(oldc + n));
+			n++;
+		}
+		if (n == 0)
+			continue;
+		tvd->vdev_asize += n << tvd->vdev_ms_shift;
+		VERIFY0(vdev_metaslab_init(tvd, txg));
+		vdev_config_dirty(tvd);
+
+		dmu_tx_t *tx = dmu_tx_create_assigned(dp, txg);
+		dsl_sync_task_nowait(dp, vdev_zoned_map_sync_task, tvd, tx);
+		dmu_tx_commit(tx);
+	}
+	spa_config_exit(spa, SCL_ALL, FTAG);
+
+	if (txg != 0)
+		txg_wait_synced(dp, txg);
+}
