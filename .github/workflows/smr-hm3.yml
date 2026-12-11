@@ -62,7 +62,7 @@ jobs:
       timeout-minutes: 30
       run: |
         sudo mkdir -p /var/tmp/zts && sudo chmod 1777 /var/tmp/zts
-        (sleep 1500; sudo .github/smr-hm3/hang.sh) &
+        (sleep 600; sudo .github/smr-hm3/hang.sh) &
         T="${{ github.event.inputs.tests }}"
         ./scripts/zfs-tests.sh -vK -d /var/tmp/zts -T ${T:-zoned_dev} || rc=$?
         sleep 2

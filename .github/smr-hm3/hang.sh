@@ -5,6 +5,13 @@ ps -eo pid,stat,wchan:32,cmd | awk '$2 ~ /D/' | head -40
 for p in $(ps -eo pid,stat | awk '$2 ~ /D/ {print $1}') $(pgrep txg_sync); do
 	echo "== $p $(cat /proc/$p/comm)"; cat /proc/$p/stack
 done
+echo "##### zfs commands"
+for p in $(pgrep -f '/zpool |/zfs |/zdb ') $(pgrep -x txg_sync) $(pgrep -x vdev_open); do
+	for t in /proc/$p/task/*; do
+		echo "== $p $(cat $t/comm) $(cat $t/stat | cut -d' ' -f3)"; cat $t/stack
+	done
+done
+cat /proc/spl/taskq 2>/dev/null | head -40
 echo "##### dbgmsg"
 grep -v "^timestamp" /proc/spl/kstat/zfs/dbgmsg | tail -150
 echo "##### test results"
