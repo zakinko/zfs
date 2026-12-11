@@ -19,6 +19,7 @@ for t in /proc/[0-9]*/task/[0-9]*; do
 	echo "== $t $(cat $t/comm)"; echo "$st" | head -14
 done
 cat /proc/spl/taskq 2>/dev/null | head -40
+echo "##### dmesg"; dmesg | tail -100
 echo "##### dbgmsg"
 grep -v "^timestamp" /proc/spl/kstat/zfs/dbgmsg | grep -v deadman | tail -150
 echo "##### test log"
