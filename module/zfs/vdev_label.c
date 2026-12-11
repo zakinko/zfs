@@ -621,6 +621,13 @@ vdev_config_generate_impl(spa_t *spa, vdev_t *vd, nvlist_t *nv,
 		    vic->vic_prev_indirect_vdev);
 	}
 
+	if (vd->vdev_shrink_offset != 0) {
+		fnvlist_add_uint64(nv, ZPOOL_CONFIG_SHRINK_OFFSET,
+		    vd->vdev_shrink_offset);
+		fnvlist_add_uint64(nv, ZPOOL_CONFIG_SHRINK_ASIZE,
+		    vd->vdev_shrink_asize);
+	}
+
 	if (vd->vdev_crtxg)
 		fnvlist_add_uint64(nv, ZPOOL_CONFIG_CREATE_TXG, vd->vdev_crtxg);
 

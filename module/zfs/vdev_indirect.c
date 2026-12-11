@@ -351,6 +351,7 @@ vdev_indirect_mark_obsolete(vdev_t *vd, uint64_t offset, uint64_t size)
 
 	ASSERT3U(vd->vdev_indirect_config.vic_mapping_object, !=, 0);
 	ASSERT(vd->vdev_removing || vd->vdev_ops == &vdev_indirect_ops);
+	ASSERT0(vd->vdev_shrink_offset);
 	ASSERT(size > 0);
 	VERIFY(vdev_indirect_mapping_entry_for_offset(
 	    vd->vdev_indirect_mapping, offset) != NULL);
@@ -1148,7 +1149,12 @@ vdev_indirect_remap(vdev_t *vd, uint64_t offset, uint64_t asize,
 			    DVA_MAPPING_GET_SRC_OFFSET(m));
 			ASSERT3U(rs->rs_offset, <,
 			    DVA_MAPPING_GET_SRC_OFFSET(m) + size);
-			ASSERT3U(dst_vdev, !=, v->vdev_id);
+			/*
+			 * A vdev that is being or has been shrunk maps the
+			 * metaslabs it gives up to its own front, which stays
+			 * concrete.
+			 */
+			ASSERT(dst_vdev != v->vdev_id || vdev_is_concrete(v));
 
 			uint64_t inner_offset = rs->rs_offset -
 			    DVA_MAPPING_GET_SRC_OFFSET(m);

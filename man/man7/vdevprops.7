@@ -236,20 +236,30 @@ or
 .Nm zpool Cm attach .
 Parity is not counted; for a raidz vdev it is the size of one child.
 No new blocks are allocated past the space that such devices would
-hold, and once the metaslabs there are empty they are given up: the
-vdev's
+hold, and the metaslabs there are given up: the vdev's
 .Sy size
 drops, and a device of
 .Ar size
 is then enough to replace or attach to it.
-If those metaslabs still hold blocks, the vdev keeps its size until they
-are freed; setting the property again then completes the change.
+If those metaslabs still hold blocks and the
+.Sy vdev_shrink
+feature is enabled, the blocks of a mirror or raidz vdev are copied in
+the background to the front of the vdev, or for a mirror to another
+vdev, and read through an indirect mapping from then on, as after
+.Nm zpool Cm remove .
+The copy shows in
+.Nm zpool Cm status
+and can be waited for with
+.Nm zpool Cm wait Fl t Sy remove .
+Otherwise the vdev keeps its size until they are freed, and setting the
+property again completes the change.
 The vdev does not grow past
 .Ar size
 through
 .Sy autoexpand
 or
-.Nm zpool Cm online Fl e .
+.Nm zpool Cm online Fl e ,
+nor at all once blocks have been moved.
 Setting it to 0 removes the limit.
 For a whole disk, which ZFS partitions itself, give the size of its
 first partition.

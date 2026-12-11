@@ -80,3 +80,51 @@ function vsl_last_used_ms # pool
 	    $1 == "metaslab" && $3 == "offset" && $8 + 0 < mss + 0 { last = $2 }
 	    END { print (last == "" ? -1 : last) }'
 }
+
+# Make a used pool whose first top-level vdev has blocks in its last
+# metaslabs, some of them held only by a snapshot, and room at the front:
+# fill the front with a scratch dataset, write $pool/fs past it, take
+# $pool/fs@snap, remove and add files, then destroy the scratch dataset.
+function vsl_fill_used # pool scratch_mb nfiles mb_each
+{
+	typeset pool=$1 scratch=$2 n=$3 mb=$4
+	log_must zfs create -o compression=off $pool/scratch
+	log_must dd if=/dev/urandom of=/$pool/scratch/s bs=1M \
+	    count=$scratch status=none
+	log_must zfs create -o compression=off -o recordsize=128k $pool/fs
+	for ((i = 0; i < n; i++)); do
+		log_must dd if=/dev/urandom of=/$pool/fs/f$i bs=1M \
+		    count=$mb status=none
+	done
+	log_must zfs snapshot $pool/fs@snap
+	log_must rm /$pool/fs/f0 /$pool/fs/f1
+	log_must dd if=/dev/urandom of=/$pool/fs/g bs=1M count=$mb \
+	    status=none
+	log_must zfs destroy $pool/scratch
+	log_must zpool sync $pool
+	log_must wait_freeing $pool
+	log_must zpool sync $pool
+}
+
+# Checksums of the live files and of the files in the snapshot.
+function vsl_sums # pool
+{
+	typeset pool=$1
+	(cd /$pool/fs && for f in $(ls | sort); do
+		echo "$f $(xxh128digest $f)"; done
+	cd /$pool/fs/.zfs/snapshot/snap && for f in $(ls | sort); do
+		echo "snap/$f $(xxh128digest $f)"; done)
+}
+
+# Bytes allocated in the metaslabs of the first top-level vdev from
+# index $2 on.
+function vsl_alloc_from # pool first
+{
+	typeset mss=$(vsl_ms_size $1)
+	zdb -mP $1 | awk -v first=$2 -v mss=$mss '
+	    $1 == "vdev" && seen { exit }
+	    $1 == "vdev" { seen = 1 }
+	    $1 == "metaslab" && $3 == "offset" && $2 >= first {
+		s += mss - $8 }
+	    END { print s + 0 }'
+}

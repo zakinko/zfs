@@ -816,6 +816,18 @@ zpool_feature_init(void)
 	    "com.klarasystems:anyraid", "anyraid", "Support for anyraid VDEV",
 	    ZFEATURE_FLAG_MOS, ZFEATURE_TYPE_BOOLEAN, NULL, sfeatures);
 
+	{
+		static const spa_feature_t vdev_shrink_deps[] = {
+			SPA_FEATURE_DEVICE_REMOVAL,
+			SPA_FEATURE_NONE
+		};
+		zfeature_register(SPA_FEATURE_VDEV_SHRINK,
+		    "org.openzfs:vdev_shrink", "vdev_shrink",
+		    "Top-level vdevs can be shrunk, remapping the end.",
+		    ZFEATURE_FLAG_MOS, ZFEATURE_TYPE_BOOLEAN, vdev_shrink_deps,
+		    sfeatures);
+	}
+
 	zfs_mod_list_supported_free(sfeatures);
 }
 

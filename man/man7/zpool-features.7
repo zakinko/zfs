@@ -1031,6 +1031,19 @@ by user and group.
 \*[instant-never]
 \*[remount-upgrade]
 .
+.feature org.openzfs vdev_shrink no device_removal
+This feature lets a top-level vdev give up the metaslabs past its
+.Sy size_limit
+property while they still hold blocks.
+Those blocks are copied to the start of the vdev, or to another vdev, and
+read through an indirect mapping from then on, as after
+.Nm zpool Cm remove .
+.Pp
+This feature becomes
+.Sy active
+when such a copy is started, and will never return to being
+.Sy enabled .
+.
 .feature com.klarasystems vdev_zaps_v2 no
 This feature creates a ZAP object for the root vdev.
 .Pp
