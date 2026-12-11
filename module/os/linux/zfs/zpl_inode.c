@@ -778,13 +778,14 @@ zpl_permission(struct inode *ip, int mask)
 	fstrans_cookie_t cookie;
 	boolean_t dirw = (mask & MAY_WRITE) && S_ISDIR(ip->i_mode);
 	uint32_t need = 0;
-	boolean_t dirscope;
 	cred_t *cr = CRED();
 	int error;
 
 #ifdef HAVE_IOPS_NFS4_ACL
 	/* setattr_prepare() asks when it would otherwise refuse. */
 	if (mask & (MAY_WRITE_ACL | MAY_WRITE_OWNER | MAY_WRITE_TIMES)) {
+		boolean_t dirscope;
+
 		if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4)
 			return (-EACCES);
 		if (mask & MAY_NOT_BLOCK)
