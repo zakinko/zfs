@@ -11,7 +11,7 @@
 .\"
 .\" Copyright (c) 2021, 2025, Klara, Inc.
 .\"
-.Dd July 23, 2024
+.Dd December 11, 2026
 .Dt VDEVPROPS 7
 .Os
 .
@@ -228,6 +228,32 @@ If this device should perform new allocations, used to disable a device
 when it is scheduled for later removal.
 See
 .Xr zpool-remove 8 .
+.It Sy size_limit Ns = Ns Ar size
+The largest size a top-level vdev may use.
+No new blocks are allocated past
+.Ar size ,
+and once the metaslabs that lie past it are empty they are given up:
+the vdev's
+.Sy size
+drops to
+.Ar size
+and a device of that size is then enough to replace or attach to it.
+If those metaslabs still hold blocks, the vdev keeps its size until they
+are freed; setting the property again then completes the change.
+The vdev does not grow past
+.Ar size
+through
+.Sy autoexpand
+or
+.Nm zpool Cm online Fl e .
+Setting it to 0 removes the limit.
+.Ar size
+counts all the space the vdev allocates from, which for a raidz vdev
+includes parity; the
+.Sy size
+property of a raidz vdev leaves parity out, and is smaller.
+Not supported on dRAID vdevs, while a vdev is being removed or a raidz
+vdev expanded, or while the pool has a checkpoint.
 .It Sy alloc_bias Ns = Ns Sy none Ns | Ns Sy log Ns | Ns Sy special Ns | Ns Sy dedup
 Controls the allocation class for a top-level vdev.
 Changes take effect after an export and import of the pool.

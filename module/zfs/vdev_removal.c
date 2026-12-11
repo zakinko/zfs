@@ -38,6 +38,7 @@
 #include <sys/abd.h>
 #include <sys/vdev_initialize.h>
 #include <sys/vdev_trim.h>
+#include <sys/spa_log_spacemap.h>
 #include <sys/trace_zfs.h>
 
 /*
@@ -356,6 +357,222 @@ spa_vdev_alloc(spa_t *spa, uint64_t guid)
 	(void) spa_vdev_exit(spa, NULL, txg, error);
 
 	return (error);
+}
+
+/*
+ * Return B_TRUE if the metaslab holds nothing, synced or in flight, so
+ * that it can be given up.  The caller holds SCL_ALL, which keeps
+ * spa_sync() from changing any of this underneath us.
+ */
+static boolean_t
+vdev_size_limit_ms_empty(metaslab_t *msp)
+{
+	vdev_t *vd = msp->ms_group->mg_vd;
+	boolean_t empty;
+
+	mutex_enter(&msp->ms_lock);
+	empty = metaslab_allocated_space(msp) == 0 &&
+	    msp->ms_disabled == 0 && !msp->ms_condensing &&
+	    zfs_range_tree_is_empty(msp->ms_freeing) &&
+	    zfs_range_tree_is_empty(msp->ms_freed) &&
+	    zfs_range_tree_is_empty(msp->ms_checkpointing) &&
+	    zfs_range_tree_is_empty(msp->ms_unflushed_allocs) &&
+	    zfs_range_tree_is_empty(msp->ms_unflushed_frees);
+	for (int t = 0; t < TXG_SIZE && empty; t++) {
+		empty = zfs_range_tree_is_empty(msp->ms_allocating[t]) &&
+		    !txg_list_member(&vd->vdev_ms_list, msp, t);
+	}
+	for (int t = 0; t < TXG_DEFER_SIZE && empty; t++)
+		empty = zfs_range_tree_is_empty(msp->ms_defer[t]);
+	mutex_exit(&msp->ms_lock);
+
+	return (empty);
+}
+
+typedef struct vdev_size_limit_arg {
+	uint64_t	vsla_vdev_id;
+	uint64_t	vsla_first;	/* first metaslab given up */
+	uint64_t	vsla_count;	/* number of metaslabs given up */
+	uint64_t	*vsla_smobj;	/* their space map objects */
+} vdev_size_limit_arg_t;
+
+/*
+ * Free the space maps of the metaslabs given up, and clear their slots in
+ * vdev_ms_array and in the flush data, so that if the vdev grows again
+ * the new metaslabs start from nothing, as vdev_expand() expects.
+ */
+static void
+vdev_size_limit_sync(void *arg, dmu_tx_t *tx)
+{
+	vdev_size_limit_arg_t *vsla = arg;
+	spa_t *spa = dmu_tx_pool(tx)->dp_spa;
+	objset_t *mos = spa->spa_meta_objset;
+	vdev_t *vd = vdev_lookup_top(spa, vsla->vsla_vdev_id);
+	uint64_t zero = 0;
+	metaslab_unflushed_phys_t nophys = { 0 };
+	uint64_t phys_obj = 0;
+
+	if (vd->vdev_top_zap != 0) {
+		(void) zap_lookup(mos, vd->vdev_top_zap,
+		    VDEV_TOP_ZAP_MS_UNFLUSHED_PHYS_TXGS, sizeof (uint64_t), 1,
+		    &phys_obj);
+	}
+
+	for (uint64_t i = 0; i < vsla->vsla_count; i++) {
+		uint64_t m = vsla->vsla_first + i;
+
+		if (vsla->vsla_smobj[i] != 0) {
+			space_map_free_obj(mos, vsla->vsla_smobj[i], tx);
+			dmu_write(mos, vd->vdev_ms_array,
+			    m * sizeof (uint64_t), sizeof (uint64_t), &zero,
+			    tx, DMU_READ_NO_PREFETCH);
+		}
+		if (phys_obj != 0) {
+			dmu_write(mos, phys_obj,
+			    m * sizeof (nophys), sizeof (nophys), &nophys, tx,
+			    DMU_READ_NO_PREFETCH);
+		}
+	}
+
+	spa_history_log_internal(spa, "vdev size limit", tx,
+	    "vdev_id=%llu gave up %llu metaslabs from %llu",
+	    (u_longlong_t)vd->vdev_id, (u_longlong_t)vsla->vsla_count,
+	    (u_longlong_t)vsla->vsla_first);
+
+	kmem_free(vsla->vsla_smobj, vsla->vsla_count * sizeof (uint64_t));
+	kmem_free(vsla, sizeof (*vsla));
+}
+
+/*
+ * Stop allocating past "limit" bytes on a top-level vdev, and once the
+ * metaslabs that lie past it are empty, give them up: the vdev's asize
+ * drops to the limit, and so does the size a replacing or attaching
+ * device has to have (see vdev_get_min_asize()).
+ *
+ * A limit of 0 removes it, and the vdev may then grow again the way any
+ * vdev does, through autoexpand or "zpool online -e".
+ *
+ * Nothing here moves data.  If the metaslabs past the limit still hold
+ * blocks, they stay as they are, no new blocks go to them, and the vdev
+ * shrinks on a later call once they have been freed.  This is not an
+ * error, so that the limit itself is still recorded.
+ */
+int
+spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
+{
+	uint64_t txg;
+	int error = 0;
+	vdev_t *vd;
+
+	ASSERT(!spa_namespace_held());
+	ASSERT(spa_writeable(spa));
+
+	txg = spa_vdev_enter(spa);
+
+	vd = spa_lookup_by_guid(spa, guid, B_FALSE);
+	if (vd == NULL)
+		error = SET_ERROR(ENODEV);
+	else if (vd != vd->vdev_top || vd->vdev_mg == NULL ||
+	    vd->vdev_ops == &vdev_draid_ops ||
+	    vd->vdev_ops == &vdev_anyraid_ops)
+		error = SET_ERROR(ZFS_ERR_VDEV_NOTSUP);
+	else if (vd->vdev_removing || vd->vdev_rz_expanding)
+		error = SET_ERROR(EBUSY);
+	else if (spa_has_checkpoint(spa))
+		error = SET_ERROR(ZFS_ERR_CHECKPOINT_EXISTS);
+	else if (limit != 0 && (limit >> vd->vdev_ms_shift) == 0)
+		error = SET_ERROR(EINVAL);
+
+	if (error != 0)
+		return (spa_vdev_exit(spa, NULL, txg, error));
+
+	vd->vdev_size_limit = limit;
+	uint64_t newc = limit >> vd->vdev_ms_shift;
+	if (limit == 0 || newc >= vd->vdev_ms_count)
+		return (spa_vdev_exit(spa, NULL, txg, 0));
+
+	/*
+	 * No new allocations go past the limit from here on.  Wait for the
+	 * youngest allocations and frees to sync, and for the deferral of
+	 * those frees to finish, as spa_vdev_noalloc() does.
+	 */
+	spa_vdev_config_exit(spa, NULL,
+	    txg + TXG_CONCURRENT_STATES + TXG_DEFER_SIZE, 0, FTAG);
+
+	/*
+	 * Entries in the log space maps are replayed at import by indexing
+	 * vdev_ms[] with their offset, before their txg is looked at (see
+	 * spa_ld_log_sm_cb()).  None may be left that points past the
+	 * metaslabs we keep, or the pool could not be imported, by this
+	 * code or any older one.  So flush every metaslab and let the old
+	 * logs be destroyed.  Nothing past the limit is allocated or freed
+	 * after that, as it is empty and closed to allocations.
+	 */
+	if (spa_feature_is_active(spa, SPA_FEATURE_LOG_SPACEMAP)) {
+		spa_log_flushall_start(spa, SPA_LOG_FLUSHALL_REQUEST, 0);
+		for (int i = 0; i < 1000 && spa_log_flushall_active(spa); i++)
+			txg_wait_synced(spa_get_dsl(spa), 0);
+		if (spa_log_flushall_active(spa)) {
+			error = SET_ERROR(EBUSY);
+		} else {
+			txg_wait_synced(spa_get_dsl(spa),
+			    spa_last_synced_txg(spa) + TXG_DEFER_SIZE + 1);
+		}
+	}
+
+	txg = spa_vdev_config_enter(spa);
+
+	vd = spa_lookup_by_guid(spa, guid, B_FALSE);
+	if (error != 0 || vd == NULL || vd->vdev_size_limit != limit)
+		return (spa_vdev_exit(spa, NULL, txg, error));
+
+	uint64_t oldc = vd->vdev_ms_count;
+	for (uint64_t m = newc; m < oldc; m++) {
+		if (!vdev_size_limit_ms_empty(vd->vdev_ms[m])) {
+			vdev_dbgmsg(vd, "size limit %llu: metaslab %llu is "
+			    "not empty yet", (u_longlong_t)limit,
+			    (u_longlong_t)m);
+			return (spa_vdev_exit(spa, NULL, txg, 0));
+		}
+	}
+
+	vdev_size_limit_arg_t *vsla = kmem_zalloc(sizeof (*vsla), KM_SLEEP);
+	vsla->vsla_vdev_id = vd->vdev_id;
+	vsla->vsla_first = newc;
+	vsla->vsla_count = oldc - newc;
+	vsla->vsla_smobj = kmem_zalloc(vsla->vsla_count * sizeof (uint64_t),
+	    KM_SLEEP);
+
+	for (uint64_t m = newc; m < oldc; m++) {
+		metaslab_t *msp = vd->vdev_ms[m];
+
+		if (msp->ms_sm != NULL) {
+			vsla->vsla_smobj[m - newc] =
+			    space_map_object(msp->ms_sm);
+		}
+		metaslab_fini(msp);
+		vd->vdev_ms[m] = NULL;
+	}
+
+	metaslab_t **mspp = vmem_zalloc(newc * sizeof (*mspp), KM_SLEEP);
+	memcpy(mspp, vd->vdev_ms, newc * sizeof (*mspp));
+	vmem_free(vd->vdev_ms, oldc * sizeof (*mspp));
+	vd->vdev_ms = mspp;
+	vd->vdev_ms_count = newc;
+	vd->vdev_asize = limit;
+	vdev_set_min_asize(vd);
+	vdev_config_dirty(vd);
+
+	vdev_dbgmsg(vd, "size limit %llu: gave up metaslabs %llu-%llu",
+	    (u_longlong_t)limit, (u_longlong_t)newc,
+	    (u_longlong_t)(oldc - 1));
+
+	dmu_tx_t *tx = dmu_tx_create_assigned(spa->spa_dsl_pool, txg);
+	dsl_sync_task_nowait(spa->spa_dsl_pool, vdev_size_limit_sync, vsla,
+	    tx);
+	dmu_tx_commit(tx);
+
+	return (spa_vdev_exit(spa, NULL, txg, 0));
 }
 
 static void

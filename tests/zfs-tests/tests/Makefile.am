@@ -415,6 +415,7 @@ nobase_dist_datadir_zfs_tests_tests_DATA += \
 	functional/userquota/13709_reproducer.bz2 \
 	functional/userquota/userquota.cfg \
 	functional/userquota/userquota_common.kshlib \
+	functional/vdev_size_limit/vdev_size_limit.kshlib \
 	functional/vdev_zaps/vdev_zaps.kshlib \
 	functional/xattr/xattr.cfg \
 	functional/xattr/xattr_common.kshlib \
@@ -2624,6 +2625,13 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/userquota/userspace_send_encrypted_changes.ksh \
 	functional/userquota/userspace_encrypted_13709.ksh \
 	functional/userquota/userspace_encrypted_unmounted.ksh \
+	functional/vdev_size_limit/cleanup.ksh \
+	functional/vdev_size_limit/setup.ksh \
+	functional/vdev_size_limit/vdev_size_limit_busy.ksh \
+	functional/vdev_size_limit/vdev_size_limit_expand.ksh \
+	functional/vdev_size_limit/vdev_size_limit_neg.ksh \
+	functional/vdev_size_limit/vdev_size_limit_raidz.ksh \
+	functional/vdev_size_limit/vdev_size_limit_replace.ksh \
 	functional/vdev_zaps/cleanup.ksh \
 	functional/vdev_zaps/setup.ksh \
 	functional/vdev_zaps/vdev_zaps_001_pos.ksh \

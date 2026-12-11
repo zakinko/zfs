@@ -3532,10 +3532,26 @@ metaslab_segment_weight(metaslab_t *msp)
  * allocation based on the index encoded in its value. For space-based
  * weights we rely on the entire weight (excluding the weight-type bit).
  */
+/*
+ * A metaslab that ends past the vdev's size_limit is being given up, and
+ * must not receive any new allocations; see spa_vdev_size_limit().
+ */
+static boolean_t
+metaslab_past_size_limit(metaslab_t *msp)
+{
+	vdev_t *vd = msp->ms_group->mg_vd;
+
+	return (vd->vdev_size_limit != 0 &&
+	    msp->ms_start + msp->ms_size > vd->vdev_size_limit);
+}
+
 static boolean_t
 metaslab_should_allocate(metaslab_t *msp, uint64_t asize, boolean_t try_hard,
     uint64_t txg, boolean_t mapped)
 {
+	if (metaslab_past_size_limit(msp))
+		return (B_FALSE);
+
 	/*
 	 * This case will usually but not always get caught by the checks below;
 	 * metaslabs can be loaded by various means, including the trim and
@@ -5032,6 +5048,14 @@ find_valid_metaslab(metaslab_group_t *mg, uint64_t activation_weight,
 	uint_t tries = 0;
 	for (; msp != NULL; msp = AVL_NEXT(t, msp)) {
 		int i;
+
+		/*
+		 * Do not count these against zfs_metaslab_find_max_tries:
+		 * an empty metaslab past the limit sorts first, and would
+		 * otherwise use up the tries before a usable one is seen.
+		 */
+		if (metaslab_past_size_limit(msp))
+			continue;
 
 		if (!try_hard && tries > zfs_metaslab_find_max_tries) {
 			METASLABSTAT_BUMP(metaslabstat_too_many_tries);
