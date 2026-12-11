@@ -506,10 +506,14 @@ vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
 			vdev_dbgmsg(lvd, "zoned: zone %llu is behind (%llu < "
 			    "%llu), filling", (u_longlong_t)z,
 			    (u_longlong_t)lwp, (u_longlong_t)wp);
-			if (spa_writeable(tvd->vdev_spa))
-				vdev_zoned_fill_leaf(lvd, start + lwp, wp - lwp);
-			else
+			if (spa_writeable(tvd->vdev_spa)) {
+				vdev_zoned_fill_leaf(lvd, start + lwp,
+				    wp - lwp);
+			} else {
+				mutex_enter(&g->vzg_lock);
 				g->vzg_broken[z] = 1;
+				mutex_exit(&g->vzg_lock);
+			}
 		}
 	}
 	return (wp);
