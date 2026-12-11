@@ -58,6 +58,9 @@ jobs:
     - name: W=1 on the changed kernel files
       continue-on-error: true
       run: .github/smr-hm3/w1.sh
+    - name: Smoke
+      timeout-minutes: 20
+      run: sudo .github/smr-hm3/smoke.sh
     - name: ZTS
       timeout-minutes: 30
       run: |
