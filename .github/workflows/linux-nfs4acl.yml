@@ -76,6 +76,7 @@ jobs:
           ./scripts/zfs-tests.sh -v -T nfsv4 2>&1 | tee $RUNNER_TEMP/out/zts.log | tail -40
           grep -q 'nfsv4_005_pos.*PASS' $RUNNER_TEMP/out/zts.log
           grep -q 'nfsv4_006_pos.*PASS' $RUNNER_TEMP/out/zts.log
+          grep -q 'nfsv4_007_pos.*PASS' $RUNNER_TEMP/out/zts.log
           ! grep -q '\[FAIL\]' $RUNNER_TEMP/out/zts.log
       - name: Kernel log
         if: always()
