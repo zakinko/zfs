@@ -52,6 +52,13 @@ function dirace
 aclscope_on
 d=$TESTDIR/d2
 log_must mkdir $d
+# The Linux VFS refuses a chmod by anyone but the owner before asking
+# the file system, unless the kernel has the NFSv4 ACL inode operations.
+# Make staff1 the owner there: under aclscope=directory owning the
+# directory gives no right of its own, so the ACL still decides.
+if is_linux; then
+	log_must chown $ZFS_ACL_STAFF1 $d
+fi
 dirace aAs
 log_mustnot user_run $ZFS_ACL_STAFF1 chmod 0750 $d
 log_mustnot user_run $ZFS_ACL_STAFF1 "$nodump $d"
