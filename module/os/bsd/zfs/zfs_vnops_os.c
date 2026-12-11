@@ -1736,10 +1736,12 @@ zfs_getattr(vnode_t *vp, vattr_t *vap, int flags, cred_t *cr)
 	/*
 	 * If ACL is trivial don't bother looking for ACE_READ_ATTRIBUTES.
 	 * Also, if we are the owner don't bother, since owner should
-	 * always be allowed to read basic attributes of file.
+	 * always be allowed to read basic attributes of file.  Neither
+	 * holds under aclscope=directory, where the directory decides.
 	 */
-	if (!(zp->z_pflags & ZFS_ACL_TRIVIAL) &&
-	    (vap->va_uid != crgetuid(cr))) {
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY ||
+	    (!(zp->z_pflags & ZFS_ACL_TRIVIAL) &&
+	    (vap->va_uid != crgetuid(cr)))) {
 		if ((error = zfs_zaccess(zp, ACE_READ_ATTRIBUTES, 0,
 		    skipaclchk, cr))) {
 			zfs_exit(zfsvfs, FTAG);
@@ -1768,6 +1770,25 @@ zfs_getattr(vnode_t *vp, vattr_t *vap, int flags, cred_t *cr)
 	vap->va_gen = zp->z_gen;
 	vap->va_flags = 0;	/* the VOP sets chflags(2) flags */
 	vap->va_filerev = atomic_load_64(&zp->z_seq);
+	/*
+	 * Under aclscope=directory a change to the directory's ACL changes
+	 * access to the file, so it must move the file's change attribute,
+	 * which NFSv4 clients key their cached access answers on.  Both
+	 * terms only grow, so the sum moves whenever either does.  The
+	 * zfs_zaccess() above has just looked the directory up and left
+	 * its generation on zp; look it up again only when it was skipped.
+	 */
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    vp->v_type != VDIR) {
+		uint64_t pgen;
+
+		if (!skipaclchk) {
+			vap->va_filerev +=
+			    atomic_load_64(&zp->z_dirscope_pgen);
+		} else if (zfs_acl_dirscope_gen(zp, &pgen) == 0) {
+			vap->va_filerev += pgen;
+		}
+	}
 
 	/*
 	 * Add in any requested optional attributes and the create time.
@@ -2360,7 +2381,26 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 		}
 	}
 
-	if (mask & AT_MODE) {
+	/*
+	 * Under aclscope=directory the mode takes no part in access, so
+	 * changing it needs what changing other attributes needs, as AFS
+	 * lets a holder of the write right store the mode.  The set-id
+	 * bits stay with the privileged.
+	 */
+	if ((mask & AT_MODE) &&
+	    zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
+		if ((vap->va_mode & (S_ISUID | S_ISGID)) &&
+		    (err = secpolicy_vnode_setdac_priv(vp, cr)) != 0) {
+			zfs_exit(zfsvfs, FTAG);
+			return (err);
+		}
+		if ((err = zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0,
+		    skipaclchk, cr)) != 0) {
+			zfs_exit(zfsvfs, FTAG);
+			return (err);
+		}
+		trim_mask |= AT_MODE;
+	} else if (mask & AT_MODE) {
 		if (zfs_zaccess(zp, ACE_WRITE_ACL, 0, skipaclchk, cr) == 0) {
 			err = secpolicy_setid_setsticky_clear(vp, vap,
 			    &oldva, cr);
@@ -2484,7 +2524,12 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 	}
 	tx = dmu_tx_create(os);
 
-	if (mask & AT_MODE) {
+	if ((mask & AT_MODE) &&
+	    zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
+		/* Change the mode and leave the ACL alone. */
+		new_mode = (zp->z_mode & S_IFMT) | (vap->va_mode & ~S_IFMT);
+		dmu_tx_hold_sa(tx, zp->z_sa_hdl, B_TRUE);
+	} else if (mask & AT_MODE) {
 		uint64_t pmode = zp->z_mode;
 		uint64_t acl_obj;
 		new_mode = (pmode & S_IFMT) | (vap->va_mode & ~S_IFMT);
@@ -2636,13 +2681,16 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 		SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_MODE(zfsvfs), NULL,
 		    &new_mode, sizeof (new_mode));
 		zp->z_mode = new_mode;
-		ASSERT3P(aclp, !=, NULL);
-		err = zfs_aclset_chmod(zp, aclp, cr, tx);
-		ASSERT0(err);
-		if (zp->z_acl_cached)
-			zfs_acl_free(zp->z_acl_cached);
-		zp->z_acl_cached = aclp;
-		aclp = NULL;
+		/* No ACL was made when only the mode changes; see above. */
+		if (aclp != NULL) {
+			err = zfs_aclset_chmod(zp, aclp, cr, tx);
+			ASSERT0(err);
+			if (zp->z_acl_cached)
+				zfs_acl_free(zp->z_acl_cached);
+			zp->z_acl_cached = aclp;
+			atomic_store_64(&zp->z_acl_gen, zfs_acl_gen_new());
+			aclp = NULL;
+		}
 	}
 
 
@@ -3615,6 +3663,16 @@ zfs_link(znode_t *tdzp, znode_t *szp, const char *name, cred_t *cr,
 	if (parent == zfsvfs->z_shares_dir) {
 		zfs_exit(zfsvfs, FTAG);
 		return (SET_ERROR(EPERM));
+	}
+
+	/*
+	 * Under aclscope=directory a file is judged by the ACL of the one
+	 * directory SA_ZPL_PARENT names, so all its names must be there.
+	 */
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    parent != tdzp->z_id) {
+		zfs_exit(zfsvfs, FTAG);
+		return (SET_ERROR(EXDEV));
 	}
 
 	if (zfsvfs->z_utf8 && u8_validate(name,
@@ -5553,6 +5611,14 @@ zfs_netbsd_setacl(void *v)
 
 	if (!zfs_netbsd_acl_type_ok(ap->a_type))
 		return (SET_ERROR(EINVAL));
+	/*
+	 * Under aclscope=directory only a directory's ACL counts; see
+	 * zfs_setacl().  Answer before the checks of what was given, so
+	 * that cp -p and tar hear EOPNOTSUPP whatever the ACL.
+	 */
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    ap->a_vp->v_type != VDIR)
+		return (SET_ERROR(EOPNOTSUPP));
 	if (aclp == NULL)
 		return (SET_ERROR(EINVAL));
 	if (aclp->acl_cnt < 1 || aclp->acl_cnt > MAX_ACL_ENTRIES)
