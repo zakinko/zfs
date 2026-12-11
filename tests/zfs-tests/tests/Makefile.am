@@ -2656,6 +2656,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/xattr/xattr_compat.ksh \
 	functional/zoned_dev/cleanup.ksh \
 	functional/zoned_dev/setup.ksh \
+	functional/zoned_dev/zoned_dev_cond.ksh \
 	functional/zoned_dev/zoned_dev_crash.ksh \
 	functional/zoned_dev/zoned_dev_gc.ksh \
 	functional/zoned_dev/zoned_dev_gc_snap.ksh \
