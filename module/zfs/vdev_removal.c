@@ -486,6 +486,8 @@ vdev_size_limit_trim(vdev_t *vd, uint64_t newc, uint64_t asize)
 	vd->vdev_ms = mspp;
 	vd->vdev_ms_count = newc;
 	vd->vdev_asize = asize;
+	vdev_update_size_limit_space(vd);
+	spa_update_dspace(vd->vdev_spa);
 	vdev_set_min_asize(vd);
 	vdev_config_dirty(vd);
 
@@ -682,6 +684,8 @@ spa_vdev_size_limit(spa_t *spa, uint64_t guid, uint64_t limit)
 		return (spa_vdev_exit(spa, NULL, txg, error));
 
 	vd->vdev_size_limit = limit;
+	vdev_update_size_limit_space(vd);
+	spa_update_dspace(spa);
 	uint64_t newc = limit >> vd->vdev_ms_shift;
 	if (limit == 0 || newc >= vd->vdev_ms_count)
 		return (spa_vdev_exit(spa, NULL, txg, 0));

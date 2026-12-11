@@ -1404,6 +1404,8 @@ vdev_top_transfer(vdev_t *svd, vdev_t *tvd)
 	tvd->vdev_noalloc = svd->vdev_noalloc;
 	tvd->vdev_removing = svd->vdev_removing;
 	tvd->vdev_size_limit = svd->vdev_size_limit;
+	tvd->vdev_size_limit_dspace = svd->vdev_size_limit_dspace;
+	svd->vdev_size_limit_dspace = 0;
 	tvd->vdev_shrink_offset = svd->vdev_shrink_offset;
 	tvd->vdev_shrink_asize = svd->vdev_shrink_asize;
 	svd->vdev_size_limit = 0;
@@ -1672,6 +1674,37 @@ vdev_update_nonallocating_space(vdev_t *vd, boolean_t add)
 	}
 }
 
+/*
+ * The metaslabs past a top-level vdev's devsize_limit are not allocated
+ * from (metaslab_should_allocate()), so their free space must not count
+ * as free in the pool either, as for a vdev that does not allocate at
+ * all (see above).  What is allocated there is already counted as used.
+ * Recounted in every txg that frees from the vdev (vdev_sync_done()).
+ */
+void
+vdev_update_size_limit_space(vdev_t *vd)
+{
+	spa_t *spa = vd->vdev_spa;
+	uint64_t raw = 0;
+
+	if (vd->vdev_mg != NULL && vd->vdev_size_limit != 0 &&
+	    vd->vdev_mg->mg_class == spa_normal_class(spa)) {
+		uint64_t keep = vd->vdev_size_limit >> vd->vdev_ms_shift;
+		for (uint64_t m = keep; m < vd->vdev_ms_count; m++) {
+			metaslab_t *msp = vd->vdev_ms[m];
+			raw += msp->ms_size - MIN(msp->ms_size,
+			    metaslab_allocated_space(msp));
+		}
+	}
+	uint64_t dspace = spa_deflate(spa) ? vdev_deflated_space(vd, raw) : raw;
+
+	ASSERT3U(spa->spa_nonallocating_dspace, >=,
+	    vd->vdev_size_limit_dspace);
+	spa->spa_nonallocating_dspace -= vd->vdev_size_limit_dspace;
+	spa->spa_nonallocating_dspace += dspace;
+	vd->vdev_size_limit_dspace = dspace;
+}
+
 int
 vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 {
@@ -1805,6 +1838,7 @@ vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 		/* track non-allocating vdev space */
 		vdev_update_nonallocating_space(vd, B_TRUE);
 	} else if (!expanding) {
+		vdev_update_size_limit_space(vd);
 		metaslab_group_activate(vd->vdev_mg);
 		if (vd->vdev_log_mg != NULL)
 			metaslab_group_activate(vd->vdev_log_mg);
@@ -1855,6 +1889,7 @@ vdev_metaslab_fini(vdev_t *vd)
 		vmem_free(vd->vdev_ms, count * sizeof (metaslab_t *));
 		vd->vdev_ms = NULL;
 		vd->vdev_ms_count = 0;
+		vdev_update_size_limit_space(vd);
 
 		for (int i = 0; i < ZFS_RANGE_TREE_HISTOGRAM_SIZE; i++) {
 			ASSERT0(mg->mg_histogram[i]);
@@ -4465,6 +4500,9 @@ vdev_sync_done(vdev_t *vd, uint64_t txg)
 		if (vd->vdev_log_mg != NULL)
 			metaslab_sync_reassess(vd->vdev_log_mg);
 	}
+
+	if (vd->vdev_size_limit_dspace != 0 || vd->vdev_size_limit != 0)
+		vdev_update_size_limit_space(vd);
 }
 
 void

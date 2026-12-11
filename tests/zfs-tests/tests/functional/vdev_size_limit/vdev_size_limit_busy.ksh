@@ -41,7 +41,8 @@ log_assert "devsize_limit keeps new blocks out of the metaslabs past it"
 vsl_mkfiles $VSL_BIG a
 log_must zpool create -f -O compression=off $TESTPOOL $VSL_DIR/a
 log_must zfs create $TESTPOOL/fill
-log_must dd if=/dev/urandom of=/$TESTPOOL/fill/f bs=1M count=1500
+log_must dd if=/dev/urandom of=/$TESTPOOL/fill/f bs=1M count=750
+log_must dd if=/dev/urandom of=/$TESTPOOL/fill/g bs=1M count=750
 log_must zpool sync $TESTPOOL
 
 typeset vdev=$VSL_DIR/a
@@ -54,9 +55,12 @@ log_must zpool set devsize_limit="$(vsl_devsize $limit 1)" $TESTPOOL $vdev
 log_must test "$(vsl_size $TESTPOOL $vdev)" = "$before"
 
 # Free a little so that there is room under the limit, then write.
-log_must zfs create $TESTPOOL/new
-log_must truncate -s 512M /$TESTPOOL/fill/f
+# The free space past the limit does not count and the pool is full,
+# where only removing a file still works.
+log_must rm /$TESTPOOL/fill/g
 log_must zpool sync $TESTPOOL
+log_must wait_freeing $TESTPOOL
+log_must zfs create $TESTPOOL/new
 typeset used_before=$(zdb -mP $TESTPOOL | awk -v first=$((limit / mss)) \
     '$1 == "metaslab" && $3 == "offset" && $2 >= first { s += $8 }
     END { print s }')

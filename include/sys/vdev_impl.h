@@ -268,6 +268,7 @@ struct vdev {
 	uint64_t	vdev_size_limit; /* allocatable size limit	*/
 	uint64_t	vdev_shrink_offset; /* remapped past here	*/
 	uint64_t	vdev_shrink_asize; /* asize before the shrink	*/
+	uint64_t	vdev_size_limit_dspace; /* not allocatable, counted */
 	uint64_t	vdev_removing;	/* device is being removed?	*/
 	uint64_t	vdev_failfast;	/* device failfast setting	*/
 	boolean_t	vdev_autosit;	/* automatic sitout management	*/
