@@ -720,6 +720,39 @@ is set to
 .Sy restricted ,
 you must first remove all ACL entries which do not represent the current mode.
 .El
+.It Sy aclscope Ns = Ns Sy file Ns | Ns Sy directory
+Controls which NFSv4 ACL decides access to a file.
+.Bl -tag -compact -offset 4n -width "directory"
+.It Sy file
+default, each file and directory is judged by its own ACL.
+.It Sy directory
+only directories carry ACLs, as in AFS.
+Anything that is not a directory is judged by the ACL it would inherit
+from its directory now, following
+.Sy aclinherit ,
+so a change to a directory's inheritable entries applies at once to the
+files already in it, and a file renamed into another directory follows
+that directory.
+Setting an ACL on a file fails with
+.Er EOPNOTSUPP ,
+and a hard link to a file in another directory fails with
+.Er EXDEV .
+The mode takes no part in access:
+.Xr chmod 2
+changes the mode bits and leaves every ACL alone, and needs
+.Sy write_attributes
+rather than
+.Sy write_acl .
+The owner holds no rights beyond what the ACL grants,
+.Sy owner@
+and
+.Sy group@
+entries grant and deny nothing, and only a privileged user may set the
+set user ID or set group ID bits.
+This value is supported on
+.Fx
+only.
+.El
 .It Sy acltype Ns = Ns Sy off Ns | Ns Sy nfsv4 Ns | Ns Sy posix
 Controls whether ACLs are enabled and if so what type of ACL to use.
 When this property is set to a type of ACL not supported by the current
