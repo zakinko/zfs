@@ -74,7 +74,7 @@ for f in /$TESTPOOL/fs/*; do
 		    conv=notrunc status=none || log_fail "cannot write $f"
 	done
 done
-typeset sums=$(vsl_sums $TESTPOOL)
+typeset sums=$(fs_sums)
 
 typeset after=$before
 for ((i = 0; i < 120; i++)); do
@@ -89,7 +89,7 @@ log_must test "$after" -eq 0
 
 log_must zpool export $TESTPOOL
 log_must zpool import -d $VSL_DIR $TESTPOOL
-log_must test "$(vsl_sums $TESTPOOL)" = "$sums"
+log_must test "$(fs_sums)" = "$sums"
 log_must zpool scrub -w $TESTPOOL
 log_must check_pool_status $TESTPOOL errors "No known data errors" true
 
