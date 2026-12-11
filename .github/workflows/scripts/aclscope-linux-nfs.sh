@@ -205,4 +205,31 @@ ln $M/d/g $M/e/g 2>&1 | head -1
 ck ok "same-directory ln" ln $M/d/g $M/d/g2
 
 umount $M
+
+# nfsd passes the owner of a file for reads and writes without asking
+# the filesystem (NFSD_MAY_OWNER_OVERRIDE).  pynfs sends READ and WRITE
+# under the anonymous stateid with no OPEN or ACCESS before them.  Under
+# aclscope=directory the owner has only what the directory gives; under
+# aclscope=file the pass stays as it was.
+echo "== owner override"
+zfs create -o aclscope=file tank/pt && chmod 1777 $B/tank/pt
+o=$S/o
+mkdir $o
+nfs4_setfacl -s A::OWNER@:rwaDdxtTnNcCoy,A:d:5003:xtncy $o
+for x in $o $B/tank/pt; do
+	echo secret > $x/r; : > $x/w; chown 5003:5000 $x/r $x/w
+done
+chmod 0666 $o/r $o/w
+chmod 0000 $B/tank/pt/r $B/tank/pt/w
+P=/opt/pynfs/nfs4.0	# built and given st_ownerov.py by the workflow
+ov() { OVDIR=$1 python3 $P/testserver.py --maketree --uid 5003 --gid 5000 \
+    127.0.0.1:/pt OWNOV1 OWNOV2 2>&1 | grep -E '(READ|WRITE) status'; }
+r=$(ov afs/o); echo "$r"
+case "$r" in *NFS4_OK*) echo "FAIL: owner passed under aclscope=directory";;
+*NFS4ERR_ACCESS*) echo "PASS: owner refused under aclscope=directory";;
+*) echo "FAIL: owner test did not run";; esac
+r=$(ov pt); echo "$r"
+case "$r" in *ACCESS*|"") echo "FAIL: owner pass under aclscope=file";;
+*) echo "PASS: owner pass kept under aclscope=file";; esac
+[ -s $o/w ] && echo "FAIL: w written under aclscope=directory"
 echo "PASS: nfs done"
