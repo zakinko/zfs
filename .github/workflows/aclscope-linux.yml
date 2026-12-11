@@ -59,9 +59,9 @@ jobs:
             module/os/linux/zfs/zfs_znode_os.c module/os/linux/zfs/zpl_export.c
             include/os/linux/zfs/sys/zfs_vfsops_os.h include/os/linux/zfs/sys/zpl.h"
           git fetch -q --depth 50 origin linux-ownerrights-v9
-          ./scripts/cstyle.pl -cpP $F 2>&1 | sed 's/: [0-9]*:/:/' | sort > now.txt || true
+          ./scripts/cstyle.pl -cpP $F 2>&1 | sed -e 's/: [0-9]*:/:/' -e 's/,line=[0-9]*//' | sort > now.txt || true
           git checkout -q FETCH_HEAD -- $F
-          ./scripts/cstyle.pl -cpP $F 2>&1 | sed 's/: [0-9]*:/:/' | sort > base.txt || true
+          ./scripts/cstyle.pl -cpP $F 2>&1 | sed -e 's/: [0-9]*:/:/' -e 's/,line=[0-9]*//' | sort > base.txt || true
           git checkout -q HEAD -- $F
           cat base.txt; echo ---; cat now.txt
           diff base.txt now.txt
@@ -73,14 +73,27 @@ jobs:
           grep -n 'zfs set aclscope' tests/zfs-tests/tests/functional/acl/aclscope/aclscope.kshlib
           make -s -j$(nproc) >/dev/null
       - name: ZTS
+        id: zts
         run: |
           mkdir -p $RUNNER_TEMP/out
           sudo ./scripts/zfs-helpers.sh -i
           sudo ./scripts/zfs.sh
-          ./scripts/zfs-tests.sh -v -T aclscope,nfsv4 2>&1 | tee $RUNNER_TEMP/out/zts.log | tail -40
+          rc=0
+          ./scripts/zfs-tests.sh -v -T aclscope,nfsv4 > $RUNNER_TEMP/out/zts.log 2>&1 || rc=$?
+          tail -40 $RUNNER_TEMP/out/zts.log
           (cd /var/tmp/test_results/current && tar -czf $RUNNER_TEMP/out/zts-results.tgz .) || true
+          if [ ${{ matrix.what }} = after ]; then exit $rc; fi
+          # aclscope=file: only what does not depend on the scope passes.
+          L=$RUNNER_TEMP/out/zts.log
+          res() { grep -F "/${1}_pos (run as root)" $L | awk '{print $NF}'; }
+          for t in nfsv4_001 nfsv4_002 nfsv4_003 nfsv4_004 nfsv4_005 nfsv4_006 nfsv4_007 aclscope_006; do
+            [ "$(res $t)" = "[PASS]" ] || { echo "$t: $(res $t), expected PASS"; exit 1; }
+          done
+          for t in 001 002 003 004 005 007; do
+            [ "$(res aclscope_$t)" = "[FAIL]" ] || { echo "aclscope_$t: $(res aclscope_$t), expected FAIL"; exit 1; }
+          done
       - name: Bench
-        if: always() && matrix.what == 'after'
+        if: always() && matrix.what == 'after' && steps.zts.outcome != 'skipped'
         run: |
           sudo env PATH="$PWD:$PATH" sh .github/workflows/scripts/aclscope-linux-bench.sh $RUNNER_TEMP/out
       - name: Kernel log

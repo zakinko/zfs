@@ -59,7 +59,7 @@ exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$B/tank
 exportfs -o $opts,fsid=1 127.0.0.1:$S
 rpc.mountd
 rpc.nfsd 4
-M=/mnt/afs
+M=/run/mnt-afs		# the VM root is read-only; /run is tmpfs
 mkdir -p $M
 mnt() {
 	umount $M 2>/dev/null
