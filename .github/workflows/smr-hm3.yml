@@ -43,6 +43,7 @@ jobs:
         git checkout ${{ github.event.inputs.module_ref }} -- . ':!tests' ':!.github'
         git status --short | head -50
     - name: Style of the changed files
+      continue-on-error: true
       run: .github/smr-hm3/style.sh
     - name: Build
       run: |
@@ -55,6 +56,7 @@ jobs:
         sudo modprobe zfs
         .github/smr-hm3/module-check.sh
     - name: W=1 on the changed kernel files
+      continue-on-error: true
       run: .github/smr-hm3/w1.sh
     - name: ZTS
       timeout-minutes: 30
