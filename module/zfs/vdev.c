@@ -607,27 +607,32 @@ vdev_leaf_drive_managed(vdev_t *vd)
  * without the tree being reopened, so recompute up to the root each time.
  */
 static void
+vdev_zoned_recompute(vdev_t *vd)
+{
+	vdev_zoned_t zoned = VDEV_ZONED_NONE;
+	boolean_t dm = B_FALSE;
+
+	if (vd->vdev_ops->vdev_op_leaf) {
+		vd->vdev_drive_managed = vdev_leaf_drive_managed(vd);
+		return;
+	}
+	for (uint64_t c = 0; c < vd->vdev_children; c++) {
+		vdev_t *cvd = vd->vdev_child[c];
+
+		if (cvd != NULL) {
+			zoned = MAX(zoned, cvd->vdev_zoned);
+			dm |= cvd->vdev_drive_managed;
+		}
+	}
+	vd->vdev_zoned = zoned;
+	vd->vdev_drive_managed = dm;
+}
+
+static void
 vdev_zoned_update(vdev_t *vd)
 {
-	if (vd != NULL && vd->vdev_ops->vdev_op_leaf) {
-		vd->vdev_drive_managed = vdev_leaf_drive_managed(vd);
-		vd = vd->vdev_parent;
-	}
-	for (; vd != NULL; vd = vd->vdev_parent) {
-		vdev_zoned_t zoned = VDEV_ZONED_NONE;
-		boolean_t dm = B_FALSE;
-
-		for (uint64_t c = 0; c < vd->vdev_children; c++) {
-			vdev_t *cvd = vd->vdev_child[c];
-
-			if (cvd != NULL) {
-				zoned = MAX(zoned, cvd->vdev_zoned);
-				dm |= cvd->vdev_drive_managed;
-			}
-		}
-		vd->vdev_zoned = zoned;
-		vd->vdev_drive_managed = dm;
-	}
+	for (; vd != NULL; vd = vd->vdev_parent)
+		vdev_zoned_recompute(vd);
 }
 
 void
@@ -4081,6 +4086,10 @@ vdev_load(vdev_t *vd)
 			return (error);
 	}
 
+	/* The children have read their smr property by now. */
+	if (!vd->vdev_ops->vdev_op_leaf)
+		vdev_zoned_recompute(vd);
+
 	vdev_set_deflate_ratio(vd);
 
 	if (vd->vdev_ops == &vdev_raidz_ops) {
@@ -4225,7 +4234,7 @@ vdev_load(vdev_t *vd)
 			vdev_dbgmsg(vd, "vdev_load: zap_lookup(zap=%llu) "
 			    "failed [error=%d]", (u_longlong_t)zapobj, error);
 		if (vd->vdev_ops->vdev_op_leaf)
-			vdev_zoned_update(vd);
+			vdev_zoned_recompute(vd);
 	}
 
 	/*
