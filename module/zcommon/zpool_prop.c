@@ -519,6 +519,9 @@ vdev_prop_init(void)
 	    "<bytes>", "TILESIZE", B_FALSE, sfeatures);
 
 	/* default numeric properties */
+	zprop_register_number(VDEV_PROP_SIZE_LIMIT, "size_limit", 0,
+	    PROP_DEFAULT, ZFS_TYPE_VDEV, "<size>", "SIZELIMIT", B_FALSE,
+	    sfeatures);
 	zprop_register_number(VDEV_PROP_CHECKSUM_N, "checksum_n", UINT64_MAX,
 	    PROP_DEFAULT, ZFS_TYPE_VDEV, "<events>", "CKSUM_N", B_FALSE,
 	    sfeatures);

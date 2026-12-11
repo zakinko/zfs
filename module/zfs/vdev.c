@@ -1398,6 +1398,8 @@ vdev_top_transfer(vdev_t *svd, vdev_t *tvd)
 	ASSERT0(tvd->vdev_rebuilding);
 	tvd->vdev_noalloc = svd->vdev_noalloc;
 	tvd->vdev_removing = svd->vdev_removing;
+	tvd->vdev_size_limit = svd->vdev_size_limit;
+	svd->vdev_size_limit = 0;
 	tvd->vdev_rebuilding = svd->vdev_rebuilding;
 	tvd->vdev_rebuild_config = svd->vdev_rebuild_config;
 	tvd->vdev_indirect_config = svd->vdev_indirect_config;
@@ -2452,11 +2454,20 @@ vdev_open(vdev_t *vd, cred_t *cred)
 	 * to do this as we've already validated that asize is greater than
 	 * vdev_min_asize.
 	 */
+	/*
+	 * A top-level vdev with a size_limit does not grow past it, nor
+	 * past its current size if the limit has not been reached yet.
+	 */
+	uint64_t grow_asize = asize;
+	if (vd == vd->vdev_top && vd->vdev_size_limit != 0)
+		grow_asize = MIN(asize,
+		    MAX(vd->vdev_size_limit, vd->vdev_asize));
+
 	if (vd->vdev_state == VDEV_STATE_HEALTHY &&
-	    ((asize > vd->vdev_asize &&
+	    ((grow_asize > vd->vdev_asize &&
 	    (vd->vdev_expanding || spa->spa_autoexpand)) ||
 	    (asize < vd->vdev_asize)))
-		vd->vdev_asize = asize;
+		vd->vdev_asize = MIN(asize, grow_asize);
 
 	vdev_set_min_asize(vd);
 
@@ -4073,6 +4084,18 @@ vdev_load(vdev_t *vd)
 		} else if (error == ENOENT) {
 			vd->vdev_failfast = ZPROP_BOOLEAN_INHERIT;
 		} else {
+			vdev_dbgmsg(vd,
+			    "vdev_load: zap_lookup(top_zap=%llu) "
+			    "failed [error=%d]",
+			    (u_longlong_t)vd->vdev_top_zap, error);
+		}
+
+		error = zap_lookup(spa->spa_meta_objset, vd->vdev_top_zap,
+		    vdev_prop_to_name(VDEV_PROP_SIZE_LIMIT),
+		    sizeof (vd->vdev_size_limit), 1, &vd->vdev_size_limit);
+		if (error == ENOENT) {
+			vd->vdev_size_limit = 0;
+		} else if (error != 0) {
 			vdev_dbgmsg(vd,
 			    "vdev_load: zap_lookup(top_zap=%llu) "
 			    "failed [error=%d]",
@@ -6543,6 +6566,22 @@ vdev_prop_set(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 			if (vd == NULL && error == 0)
 				error = SET_ERROR(ENODEV);
 			break;
+		case VDEV_PROP_SIZE_LIMIT:
+			if (nvpair_value_uint64(elem, &intval) != 0) {
+				error = EINVAL;
+				break;
+			}
+			/*
+			 * spa_vdev_size_limit() takes SCL_ALL as a writer;
+			 * same locking dance as VDEV_PROP_PATH above.
+			 */
+			spa_config_exit(spa, SCL_CONFIG, FTAG);
+			error = spa_vdev_size_limit(spa, vdev_guid, intval);
+			spa_config_enter(spa, SCL_CONFIG, FTAG, RW_READER);
+			vd = spa_lookup_by_guid(spa, vdev_guid, B_TRUE);
+			if (vd == NULL && error == 0)
+				error = SET_ERROR(ENODEV);
+			break;
 		case VDEV_PROP_FAILFAST:
 			if (nvpair_value_uint64(elem, &intval) != 0 ||
 			    intval > ZPROP_BOOLEAN_INHERIT ||
@@ -7190,6 +7229,11 @@ vdev_prop_get(spa_t *spa, nvlist_t *innvl, nvlist_t *outnvl)
 				vdev_prop_add_list(outnvl, propname, NULL,
 				    !vd->vdev_nonrot, ZPROP_SRC_NONE);
 				continue;
+			case VDEV_PROP_SIZE_LIMIT:
+				/* Only top-level vdevs have metaslabs */
+				if (vd != vd->vdev_top || vd->vdev_mg == NULL)
+					continue;
+				zfs_fallthrough;
 			case VDEV_PROP_CHECKSUM_N:
 			case VDEV_PROP_CHECKSUM_T:
 			case VDEV_PROP_IO_N:

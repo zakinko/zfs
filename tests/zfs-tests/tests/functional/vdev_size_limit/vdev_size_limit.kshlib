@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: CDDL-1.0
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# https://opensource.org/license/CDDL-1.0.
+#
+
+#
+# Copyright (c) 2026 by Showta Ishizaki. All rights reserved.
+#
+
+. $STF_SUITE/include/libtest.shlib
+
+VSL_DIR=$TEST_BASE_DIR/vdev_size_limit
+VSL_BIG=$((2 * 1024 * 1024 * 1024))
+
+function vsl_cleanup
+{
+	poolexists $TESTPOOL && destroy_pool $TESTPOOL
+	rm -rf $VSL_DIR
+}
+
+function vsl_mkfiles # size name...
+{
+	typeset size=$1
+	shift
+	mkdir -p $VSL_DIR
+	for f in "$@"; do
+		log_must truncate -s $size $VSL_DIR/$f
+	done
+}
+
+# The size of a top-level vdev, in bytes.
+function vsl_size # pool vdev
+{
+	zpool get -Hp -o value size $1 $2
+}
+
+# The number of metaslabs of the first top-level vdev.
+function vsl_ms_count # pool
+{
+	zdb -mP $1 | awk '$1 == "vdev" && seen { exit }
+	    $1 == "vdev" { seen = 1 }
+	    $1 == "metaslab" && $3 == "offset" { n++ }
+	    END { print n + 0 }'
+}
+
+# The size of each metaslab of the first top-level vdev, in bytes.
+function vsl_ms_size # pool
+{
+	typeset hex=$(zdb -mP $1 | awk '$1 == "metaslab" && $2 == 1 {
+		print $4; exit }')
+	echo $((16#$hex))
+}
+
+# The index of the last metaslab of the first top-level vdev that holds
+# anything, or -1 if none does.
+function vsl_last_used_ms # pool
+{
+	typeset mss=$(vsl_ms_size $1)
+	zdb -mP $1 | awk -v mss=$mss '
+	    $1 == "vdev" && seen { exit }
+	    $1 == "vdev" { seen = 1 }
+	    $1 == "metaslab" && $3 == "offset" && $8 + 0 < mss + 0 { last = $2 }
+	    END { print (last == "" ? -1 : last) }'
+}

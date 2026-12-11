@@ -6149,6 +6149,7 @@ zpool_get_vdev_prop_value(nvlist_t *nvprop, vdev_prop_t prop, char *prop_name,
 			}
 			break;
 		case VDEV_PROP_EXPANDSZ:
+		case VDEV_PROP_SIZE_LIMIT:
 			if (intval == 0) {
 				(void) strlcpy(buf, "-", len);
 			} else if (literal) {
