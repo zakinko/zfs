@@ -13,7 +13,7 @@ on:
         description: 'Run only this test of vdev_size_limit'
         default: ''
   push:
-    branches: [ 'vdev-shrink-v5' ]
+    branches: [ 'vdev-shrink-v6' ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.inputs.module_ref }}-${{ github.event.inputs.only }}
@@ -35,7 +35,7 @@ jobs:
         .github/workflows/scripts/debian-user-deps.sh libelf-dev \
           libudev-dev libaio-dev libattr1-dev libffi-dev python3-dev \
           linux-headers-$(uname -r)
-        for c in $(git rev-list --reverse e14488264..HEAD~1); do
+        for c in $(git rev-list --reverse 05d011827..HEAD~1); do
           git checkout -q $c
           echo "=== $(git log -1 --format='%h %s')"
           ./autogen.sh >/dev/null
