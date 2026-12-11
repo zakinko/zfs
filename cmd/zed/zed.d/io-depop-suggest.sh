@@ -17,8 +17,8 @@
 # depopulation, failed, in progress or done; table 65).  For an
 # all-access element, bytes 16-23 hold the capacity, in logical blocks,
 # that removing it costs, all ones if the device does not say (table
-# 66).  A fractional-access element (type 2) has no such capacity and is
-# not looked at.
+# 66).  A fractional-access element (type 2) has no such capacity
+# (table 67); one outside its limits is reported, with no size.
 #
 # Exit codes:
 #   0: a suggestion was logged
@@ -60,10 +60,10 @@ failing="$(echo "${bytes}" | awk '
 				if (b[o + j] != 255)
 					ones = 0
 			}
-			if (ones)
+			if (ones || b[o + 14] == 2)
 				cap = -1
-			if (b[o + 14] == 1 && b[o + 15] >= 101 &&
-			    b[o + 15] <= 207)
+			if ((b[o + 14] == 1 || b[o + 14] == 2) &&
+			    b[o + 15] >= 101 && b[o + 15] <= 207)
 				printf "%d %d\n", id, cap
 		}
 	}')"
