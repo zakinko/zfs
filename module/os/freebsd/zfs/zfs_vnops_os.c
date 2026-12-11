@@ -2013,6 +2013,19 @@ zfs_getattr(vnode_t *vp, vattr_t *vap, int flags, cred_t *cr)
 	vap->va_gen = zp->z_gen;
 	vap->va_flags = 0;	/* FreeBSD: Reset chflags(2) flags. */
 	vap->va_filerev = atomic_load_64(&zp->z_seq);
+	/*
+	 * Under aclscope=directory a change to the directory's ACL changes
+	 * access to the file, so it must move the file's change attribute,
+	 * which NFSv4 clients key their cached access answers on.  Both
+	 * terms only grow, so the sum moves whenever either does.
+	 */
+	if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    vp->v_type != VDIR) {
+		uint64_t pgen;
+
+		if (zfs_acl_dirscope_gen(zp, &pgen) == 0)
+			vap->va_filerev += pgen;
+	}
 
 	/*
 	 * Add in any requested optional attributes and the create time.
@@ -2902,6 +2915,7 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 			if (zp->z_acl_cached)
 				zfs_acl_free(zp->z_acl_cached);
 			zp->z_acl_cached = aclp;
+			atomic_store_64(&zp->z_acl_gen, zfs_acl_gen_new());
 			aclp = NULL;
 		}
 	}
