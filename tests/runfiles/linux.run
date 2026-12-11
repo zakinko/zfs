@@ -302,7 +302,7 @@ tests = ['groupspace_001_pos', 'groupspace_002_pos', 'groupspace_003_pos',
 tags = ['functional', 'userquota']
 
 [tests/functional/zoned_dev:Linux]
-tests = ['zoned_dev_report', 'zoned_dev_layout', 'zoned_dev_write']
+tests = ['zoned_dev_report', 'zoned_dev_layout', 'zoned_dev_write', 'zoned_dev_crash']
 tags = ['functional', 'zoned_dev']
 
 [tests/functional/zvol/zvol_misc:Linux]
