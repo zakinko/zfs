@@ -56,6 +56,7 @@
 #include <sys/vdev_initialize.h>
 #include <sys/vdev_rebuild.h>
 #include <sys/vdev_trim.h>
+#include <sys/vdev_zoned.h>
 #include <sys/vdev_disk.h>
 #include <sys/vdev_raidz.h>
 #include <sys/vdev_draid.h>
@@ -1828,6 +1829,8 @@ spa_activate(spa_t *spa, spa_mode_t mode)
 	    "special_embedded_log", msp, B_TRUE);
 	spa->spa_dedup_class = metaslab_class_create(spa, "dedup",
 	    msp, B_FALSE);
+	spa->spa_zoned_class = metaslab_class_create(spa, "zoned",
+	    msp, B_FALSE);
 
 	/* Try to create a covering process */
 	mutex_enter(&spa->spa_proc_lock);
@@ -2009,6 +2012,9 @@ spa_deactivate(spa_t *spa)
 
 	metaslab_class_destroy(spa->spa_dedup_class);
 	spa->spa_dedup_class = NULL;
+
+	metaslab_class_destroy(spa->spa_zoned_class);
+	spa->spa_zoned_class = NULL;
 
 	/*
 	 * If this was part of an import or the open otherwise failed, we may
@@ -7306,6 +7312,7 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	boolean_t has_draid;
 	boolean_t has_draid_fdomains;
 	boolean_t has_anyraid;
+	boolean_t has_zoned;
 	spa_feature_t feat;
 	const char *feat_name;
 	const char *poolname;
@@ -7355,6 +7362,7 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	has_draid = B_FALSE;
 	has_draid_fdomains = B_FALSE;
 	has_anyraid = B_FALSE;
+	has_zoned = B_FALSE;
 	for (nvpair_t *elem = nvlist_next_nvpair(props, NULL);
 	    elem != NULL; elem = nvlist_next_nvpair(props, elem)) {
 		if (zpool_prop_feature(nvpair_name(elem))) {
@@ -7372,6 +7380,8 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 				has_draid_fdomains = B_TRUE;
 			if (feat == SPA_FEATURE_ANYRAID)
 				has_anyraid = B_TRUE;
+			if (feat == SPA_FEATURE_ZONED_VDEVS)
+				has_zoned = B_TRUE;
 		}
 	}
 
@@ -7440,6 +7450,8 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	    &draid_nfgroup, 0)) == 0 &&
 	    (ndraid == 0 || has_draid || (error = SET_ERROR(ENOTSUP))) &&
 	    (vdev_anyraid_count(rvd) == 0 || has_anyraid ||
+	    (error = SET_ERROR(ENOTSUP))) &&
+	    (vdev_zoned_count(rvd) == 0 || has_zoned ||
 	    (error = SET_ERROR(ENOTSUP))) &&
 	    (draid_nfgroup == 0 || has_draid_fdomains ||
 	    (error = SET_ERROR(ENOTSUP))) && error == 0 &&
@@ -7603,6 +7615,9 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	for (uint64_t i = 0; i < rvd->vdev_children; i++)
 		if (rvd->vdev_child[i]->vdev_ops == &vdev_anyraid_ops)
 			spa_feature_incr(spa, SPA_FEATURE_ANYRAID, tx);
+
+	for (uint64_t i = 0; i < vdev_zoned_count(rvd); i++)
+		spa_feature_incr(spa, SPA_FEATURE_ZONED_VDEVS, tx);
 
 	dmu_tx_commit(tx);
 
@@ -8246,12 +8261,25 @@ spa_anyraid_feature_incr(void *arg, dmu_tx_t *tx)
 }
 
 /*
+ * This is called as a synctask to increment the zoned_vdevs feature flag
+ */
+static void
+spa_zoned_feature_incr(void *arg, dmu_tx_t *tx)
+{
+	spa_t *spa = dmu_tx_pool(tx)->dp_spa;
+	uint64_t nzoned = (uint64_t)(uintptr_t)arg;
+
+	for (uint64_t i = 0; i < nzoned; i++)
+		spa_feature_incr(spa, SPA_FEATURE_ZONED_VDEVS, tx);
+}
+
+/*
  * Add a device to a storage pool.
  */
 int
 spa_vdev_add(spa_t *spa, nvlist_t *nvroot, boolean_t check_ashift)
 {
-	uint64_t txg, ndraid = 0, draid_nfgroup = 0, nanyraid = 0;
+	uint64_t txg, ndraid = 0, draid_nfgroup = 0, nanyraid = 0, nzoned = 0;
 	int error;
 	vdev_t *rvd = spa->spa_root_vdev;
 	vdev_t *vd, *tvd;
@@ -8283,6 +8311,11 @@ spa_vdev_add(spa_t *spa, nvlist_t *nvroot, boolean_t check_ashift)
 	    (error = vdev_create(vd, txg, B_FALSE)) != 0) {
 		return (spa_vdev_exit(spa, vd, txg, error));
 	}
+
+	nzoned = vdev_zoned_count(vd);
+	if (nzoned != 0 &&
+	    !spa_feature_is_enabled(spa, SPA_FEATURE_ZONED_VDEVS))
+		return (spa_vdev_exit(spa, vd, txg, ENOTSUP));
 
 	/*
 	 * The virtual dRAID spares must be added after vdev tree is created
@@ -8416,6 +8449,14 @@ spa_vdev_add(spa_t *spa, nvlist_t *nvroot, boolean_t check_ashift)
 		dsl_sync_task_nowait(spa->spa_dsl_pool,
 		    spa_anyraid_feature_incr,
 		    (void *)(uintptr_t)nanyraid, tx);
+		dmu_tx_commit(tx);
+	}
+	if (nzoned > 0) {
+		dmu_tx_t *tx;
+
+		tx = dmu_tx_create_assigned(spa->spa_dsl_pool, txg);
+		dsl_sync_task_nowait(spa->spa_dsl_pool,
+		    spa_zoned_feature_incr, (void *)(uintptr_t)nzoned, tx);
 		dmu_tx_commit(tx);
 	}
 
@@ -8588,6 +8629,15 @@ spa_vdev_attach(spa_t *spa, uint64_t guid, nvlist_t *nvroot, int replacing,
 	if (oldvd == NULL)
 		return (spa_vdev_exit(spa, NULL, txg, ENODEV));
 
+	/*
+	 * A new mirror side of a zoned vdev would have to be filled zone by
+	 * zone in write pointer order; resilver writes block by block.
+	 */
+	if (oldvd->vdev_top->vdev_zone_shift != 0) {
+		vdev_dbgmsg(oldvd, "zoned: cannot attach or replace");
+		return (spa_vdev_exit(spa, NULL, txg, ENOTSUP));
+	}
+
 	boolean_t raidz = oldvd->vdev_ops == &vdev_raidz_ops;
 	boolean_t anyraid = oldvd->vdev_ops == &vdev_anyraid_ops;
 
@@ -8625,6 +8675,12 @@ spa_vdev_attach(spa_t *spa, uint64_t guid, nvlist_t *nvroot, int replacing,
 
 	if (!newvd->vdev_ops->vdev_op_leaf)
 		return (spa_vdev_exit(spa, newrootvd, txg, EINVAL));
+
+	/* Nor can a zoned device join an ordinary vdev. */
+	if (newvd->vdev_zones != NULL) {
+		vdev_dbgmsg(newvd, "zoned: cannot attach to an ordinary vdev");
+		return (spa_vdev_exit(spa, newrootvd, txg, ENOTSUP));
+	}
 
 	if ((error = vdev_create(newrootvd, txg, replacing)) != 0)
 		return (spa_vdev_exit(spa, newrootvd, txg, error));
@@ -9242,6 +9298,10 @@ spa_vdev_initialize_impl(spa_t *spa, uint64_t guid, uint64_t cmd_type,
 	} else if (!vdev_writeable(vd)) {
 		spa_config_exit(spa, SCL_CONFIG | SCL_STATE, FTAG);
 		return (SET_ERROR(EROFS));
+	} else if (VDEV_ZONE_SHIFT(vd) != 0) {
+		/* Initializing writes where nothing is allocated. */
+		spa_config_exit(spa, SCL_CONFIG | SCL_STATE, FTAG);
+		return (SET_ERROR(ENOTSUP));
 	}
 	mutex_enter(&vd->vdev_initialize_lock);
 	spa_config_exit(spa, SCL_CONFIG | SCL_STATE, FTAG);
@@ -9360,7 +9420,8 @@ spa_vdev_trim_impl(spa_t *spa, uint64_t guid, uint64_t cmd_type,
 	} else if (!vdev_writeable(vd)) {
 		spa_config_exit(spa, SCL_CONFIG | SCL_STATE, FTAG);
 		return (SET_ERROR(EROFS));
-	} else if (!vd->vdev_has_trim) {
+	} else if (!vd->vdev_has_trim || VDEV_ZONE_SHIFT(vd) != 0) {
+		/* A zoned vdev frees space by resetting zones instead. */
 		spa_config_exit(spa, SCL_CONFIG | SCL_STATE, FTAG);
 		return (SET_ERROR(EOPNOTSUPP));
 	} else if (secure && !vd->vdev_has_securetrim) {
@@ -9547,6 +9608,9 @@ spa_vdev_split_mirror(spa_t *spa, const char *newname, nvlist_t *config,
 	/* check new spa name before going any further */
 	if (spa_lookup(newname) != NULL)
 		return (spa_vdev_exit(spa, NULL, txg, EEXIST));
+
+	if (vdev_zoned_count(spa->spa_root_vdev) != 0)
+		return (spa_vdev_exit(spa, NULL, txg, ENOTSUP));
 
 	/*
 	 * scan through all the children to ensure they're all mirrors
@@ -11182,6 +11246,7 @@ spa_sync_adjust_vdev_max_queue_depth(spa_t *spa)
 	metaslab_class_balance(spa_normal_class(spa), B_TRUE);
 	metaslab_class_balance(spa_special_class(spa), B_TRUE);
 	metaslab_class_balance(spa_dedup_class(spa), B_TRUE);
+	metaslab_class_balance(spa_zoned_class(spa), B_TRUE);
 }
 
 static void

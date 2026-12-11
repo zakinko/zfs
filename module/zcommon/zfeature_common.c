@@ -816,6 +816,11 @@ zpool_feature_init(void)
 	    "com.klarasystems:anyraid", "anyraid", "Support for anyraid VDEV",
 	    ZFEATURE_FLAG_MOS, ZFEATURE_TYPE_BOOLEAN, NULL, sfeatures);
 
+	zfeature_register(SPA_FEATURE_ZONED_VDEVS,
+	    "org.openzfs:zoned_vdevs", "zoned_vdevs",
+	    "Support for host-managed zoned devices.",
+	    ZFEATURE_FLAG_MOS, ZFEATURE_TYPE_BOOLEAN, NULL, sfeatures);
+
 	zfs_mod_list_supported_free(sfeatures);
 }
 

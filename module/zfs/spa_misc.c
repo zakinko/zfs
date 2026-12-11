@@ -1433,6 +1433,7 @@ spa_vdev_config_exit_impl(spa_t *spa, vdev_t *vd, uint64_t txg, int error,
 	metaslab_class_validate(spa_special_class(spa));
 	metaslab_class_validate(spa_special_embedded_log_class(spa));
 	metaslab_class_validate(spa_dedup_class(spa));
+	metaslab_class_validate(spa_zoned_class(spa));
 
 	spa_config_exit(spa, SCL_ALL, spa);
 
@@ -2274,6 +2275,12 @@ metaslab_class_t *
 spa_dedup_class(spa_t *spa)
 {
 	return (spa->spa_dedup_class);
+}
+
+metaslab_class_t *
+spa_zoned_class(spa_t *spa)
+{
+	return (spa->spa_zoned_class);
 }
 
 /*

@@ -544,7 +544,9 @@ mmp_write_uberblock(spa_t *spa)
 	offset = VDEV_UBERBLOCK_OFFSET(vd, VDEV_UBERBLOCK_COUNT(vd) -
 	    MMP_BLOCKS_PER_LABEL + random_in_range(MMP_BLOCKS_PER_LABEL));
 
-	label = random_in_range(VDEV_LABELS);
+	/* A zoned leaf has no labels at its end (vdev_label_end_size()). */
+	label = random_in_range(VDEV_ZONE_SHIFT(vd) != 0 ?
+	    VDEV_LABELS / 2 : VDEV_LABELS);
 	vdev_label_write(zio, vd, label, ub_abd, offset,
 	    VDEV_UBERBLOCK_SIZE(vd), mmp_write_done, mmp,
 	    flags | ZIO_FLAG_DONT_PROPAGATE);

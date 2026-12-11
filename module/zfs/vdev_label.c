@@ -155,6 +155,7 @@
 #include <sys/fs/zfs.h>
 #include <sys/byteorder.h>
 #include <sys/zfs_bootenv.h>
+#include <sys/vdev_zoned.h>
 
 /*
  * Basic routines to read and write from a vdev label.
@@ -209,6 +210,15 @@ vdev_label_write(zio_t *zio, vdev_t *vd, int l, abd_t *buf, uint64_t offset,
 	    spa_config_held(zio->io_spa, SCL_STATE, RW_READER) == SCL_STATE ||
 	    spa_config_held(zio->io_spa, SCL_STATE, RW_WRITER) == SCL_STATE);
 	ASSERT(flags & ZIO_FLAG_CONFIG_WRITER);
+
+	/*
+	 * Labels 2 and 3 would sit in a sequential zone of a zoned leaf,
+	 * where they cannot be rewritten; such a leaf has only 0 and 1.
+	 * Reading the others needs no such care: it fails, or finds no
+	 * valid label, and the label code takes that as it always has.
+	 */
+	if (l >= VDEV_LABELS / 2 && VDEV_ZONE_SHIFT(vd) != 0)
+		return;
 
 	zio_nowait(zio_write_phys(zio, vd,
 	    vdev_label_offset(vd->vdev_psize, l, offset),
@@ -564,6 +574,7 @@ vdev_config_generate_impl(spa_t *spa, vdev_t *vd, nvlist_t *nv,
 		fnvlist_add_uint64(nv, ZPOOL_CONFIG_MIN_ALLOC,
 		    vdev_get_min_alloc(vd));
 		fnvlist_add_uint64(nv, ZPOOL_CONFIG_IS_LOG, vd->vdev_islog);
+		vdev_zoned_config_generate(vd, nv);
 		if (vd->vdev_noalloc) {
 			fnvlist_add_uint64(nv, ZPOOL_CONFIG_NONALLOCATING,
 			    vd->vdev_noalloc);

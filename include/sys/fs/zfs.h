@@ -939,6 +939,8 @@ typedef struct zpool_load_policy {
 #define	ZPOOL_CONFIG_ZONE_SECTORS	"zone_sectors"		/* not stored */
 #define	ZPOOL_CONFIG_ZONE_MAX_OPEN	"zone_max_open"		/* not stored */
 #define	ZPOOL_CONFIG_ZONE_CAP_SHORT	"zone_cap_short"	/* not stored */
+#define	ZPOOL_CONFIG_ZONE_SHIFT		"zone_shift"
+#define	ZPOOL_CONFIG_ZONE_CONV		"zone_conv"
 #define	ZPOOL_CONFIG_ERRCOUNT		"error_count"
 #define	ZPOOL_CONFIG_NOT_PRESENT	"not_present"
 #define	ZPOOL_CONFIG_SPARES		"spares"

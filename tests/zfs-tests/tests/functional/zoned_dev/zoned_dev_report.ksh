@@ -26,9 +26,7 @@
 # STRATEGY:
 # 1. Make a device with no conventional zone; create must name the reason.
 # 2. Make a device with two conventional zones; the kernel must have seen
-#    the report (zone count, size, conventional count in dbgmsg), and still
-#    refuse it, as allocation on zoned devices is not there yet.
-# 3. Neither may leave a sequential zone written.
+#    the report (zone count, size, conventional count in dbgmsg).
 #
 
 verify_runnable "global"
@@ -57,8 +55,8 @@ typeset dev2=$(zoned_dev_create zfszd2 512 64 2)
 [[ -b $dev2 ]] || log_fail "no device for zfszd2"
 log_must zpool events -c
 echo 0 > /proc/spl/kstat/zfs/dbgmsg
-log_mustnot zpool create -f $TESTPOOL $dev2
+log_must zpool create -f $TESTPOOL $dev2
 log_must eval "grep -q 'zoned: 8 zones of 64M, 2 conventional' \
     /proc/spl/kstat/zfs/dbgmsg"
-[[ $(zoned_seq_busy $dev2) -eq 0 ]] || log_fail "zfszd2 was written"
+log_must zpool destroy $TESTPOOL
 log_pass "The zone report of a host-managed device reaches the kernel."

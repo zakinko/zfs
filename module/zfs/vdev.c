@@ -306,6 +306,9 @@ vdev_get_mg(vdev_t *vd, metaslab_class_t *mc)
 	    mc == spa_special_embedded_log_class(vd->vdev_spa)) &&
 	    vd->vdev_log_mg != NULL)
 		return (vd->vdev_log_mg);
+	else if (mc == spa_zoned_class(vd->vdev_spa) &&
+	    vd->vdev_zoned_mg != NULL)
+		return (vd->vdev_zoned_mg);
 	else
 		return (vd->vdev_mg);
 }
@@ -1055,6 +1058,7 @@ vdev_alloc(spa_t *spa, vdev_t **vdp, nvlist_t *nv, vdev_t *parent, uint_t id,
 	 */
 	if (top_level &&
 	    (alloctype == VDEV_ALLOC_LOAD || alloctype == VDEV_ALLOC_SPLIT)) {
+		vdev_zoned_parse_top(vd, nv);
 		(void) nvlist_lookup_uint64(nv, ZPOOL_CONFIG_METASLAB_ARRAY,
 		    &vd->vdev_ms_array);
 		(void) nvlist_lookup_uint64(nv, ZPOOL_CONFIG_METASLAB_SHIFT,
@@ -1232,6 +1236,11 @@ vdev_free(vdev_t *vd)
 		metaslab_group_destroy(vd->vdev_log_mg);
 		vd->vdev_log_mg = NULL;
 	}
+	if (vd->vdev_zoned_mg != NULL) {
+		ASSERT0(vd->vdev_ms_count);
+		metaslab_group_destroy(vd->vdev_zoned_mg);
+		vd->vdev_zoned_mg = NULL;
+	}
 
 	ASSERT0(vd->vdev_stat.vs_space);
 	ASSERT0(vd->vdev_stat.vs_dspace);
@@ -1359,18 +1368,24 @@ vdev_top_transfer(vdev_t *svd, vdev_t *tvd)
 		ASSERT3P(tvd->vdev_mg, ==, svd->vdev_mg);
 	if (tvd->vdev_log_mg)
 		ASSERT3P(tvd->vdev_log_mg, ==, svd->vdev_log_mg);
+	if (tvd->vdev_zoned_mg)
+		ASSERT3P(tvd->vdev_zoned_mg, ==, svd->vdev_zoned_mg);
 	tvd->vdev_mg = svd->vdev_mg;
 	tvd->vdev_log_mg = svd->vdev_log_mg;
+	tvd->vdev_zoned_mg = svd->vdev_zoned_mg;
 	tvd->vdev_ms = svd->vdev_ms;
 
 	svd->vdev_mg = NULL;
 	svd->vdev_log_mg = NULL;
+	svd->vdev_zoned_mg = NULL;
 	svd->vdev_ms = NULL;
 
 	if (tvd->vdev_mg != NULL)
 		tvd->vdev_mg->mg_vd = tvd;
 	if (tvd->vdev_log_mg != NULL)
 		tvd->vdev_log_mg->mg_vd = tvd;
+	if (tvd->vdev_zoned_mg != NULL)
+		tvd->vdev_zoned_mg->mg_vd = tvd;
 
 	tvd->vdev_checkpoint_sm = svd->vdev_checkpoint_sm;
 	svd->vdev_checkpoint_sm = NULL;
@@ -1628,6 +1643,12 @@ vdev_metaslab_group_create(vdev_t *vd)
 			}
 		}
 
+		/* The metaslabs in sequential zones are a class of their own */
+		if (vd->vdev_zone_shift != 0 && mc == spa_normal_class(spa)) {
+			vd->vdev_zoned_mg = metaslab_group_create(
+			    spa_zoned_class(spa), vd);
+		}
+
 		/*
 		 * The spa ashift min/max only apply for the normal metaslab
 		 * class. Class destination is late binding so ashift boundary
@@ -1727,8 +1748,9 @@ vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 			}
 		}
 
-		error = metaslab_init(vd->vdev_mg, m, object, txg,
-		    &(vd->vdev_ms[m]));
+		error = metaslab_init(vd->vdev_zoned_mg != NULL &&
+		    vdev_zoned_ms_seq(vd, m) ? vd->vdev_zoned_mg : vd->vdev_mg,
+		    m, object, txg, &(vd->vdev_ms[m]));
 		if (error != 0) {
 			vdev_dbgmsg(vd, "metaslab_init failed [error=%d]",
 			    error);
@@ -1741,9 +1763,12 @@ vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 	 * embedded slog by moving it from the regular to the log metaslab
 	 * group.  This works for normal and special vdevs.
 	 */
+	uint64_t nms = vd->vdev_ms_count;
+	if (vd->vdev_zoned_mg != NULL)
+		nms = avl_numnodes(&vd->vdev_mg->mg_metaslab_tree);
 	if ((vd->vdev_mg->mg_class == spa_normal_class(spa) ||
 	    vd->vdev_mg->mg_class == spa_special_class(spa)) &&
-	    vd->vdev_ms_count > zfs_embedded_slog_min_ms &&
+	    nms > zfs_embedded_slog_min_ms &&
 	    avl_is_empty(&vd->vdev_log_mg->mg_metaslab_tree)) {
 		uint64_t slog_msid = 0;
 		uint64_t smallest = UINT64_MAX;
@@ -1755,6 +1780,9 @@ vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 		 * metaslab_t.
 		 */
 		for (uint64_t m = oldc; m < newc; m++) {
+			/* The ZIL is not written in a sequential zone. */
+			if (vd->vdev_ms[m]->ms_group != vd->vdev_mg)
+				continue;
 			uint64_t alloc =
 			    space_map_allocated(vd->vdev_ms[m]->ms_sm);
 			if (alloc < smallest) {
@@ -1800,6 +1828,8 @@ vdev_metaslab_init(vdev_t *vd, uint64_t txg)
 		metaslab_group_activate(vd->vdev_mg);
 		if (vd->vdev_log_mg != NULL)
 			metaslab_group_activate(vd->vdev_log_mg);
+		if (vd->vdev_zoned_mg != NULL)
+			metaslab_group_activate(vd->vdev_zoned_mg);
 	}
 
 	if (txg == 0)
@@ -1837,6 +1867,8 @@ vdev_metaslab_fini(vdev_t *vd)
 			ASSERT(!vd->vdev_islog);
 			metaslab_group_passivate(vd->vdev_log_mg);
 		}
+		if (vd->vdev_zoned_mg != NULL)
+			metaslab_group_passivate(vd->vdev_zoned_mg);
 
 		uint64_t count = vd->vdev_ms_count;
 		for (uint64_t m = 0; m < count; m++) {
@@ -1852,6 +1884,8 @@ vdev_metaslab_fini(vdev_t *vd)
 			ASSERT0(mg->mg_histogram[i]);
 			if (vd->vdev_log_mg != NULL)
 				ASSERT0(vd->vdev_log_mg->mg_histogram[i]);
+			if (vd->vdev_zoned_mg != NULL)
+				ASSERT0(vd->vdev_zoned_mg->mg_histogram[i]);
 		}
 	}
 	ASSERT0(vd->vdev_ms_count);
@@ -2009,7 +2043,12 @@ vdev_probe(vdev_t *vd, zio_t *zio)
 		return (NULL);
 	}
 
-	for (int l = 1; l < VDEV_LABELS; l++) {
+	/*
+	 * The probe writes back what it reads, which a zoned leaf can only
+	 * take in its front labels (vdev_label_end_size()).
+	 */
+	int nlabels = VDEV_ZONE_SHIFT(vd) != 0 ? VDEV_LABELS / 2 : VDEV_LABELS;
+	for (int l = 1; l < nlabels; l++) {
 		zio_nowait(zio_read_phys(pio, vd,
 		    vdev_label_offset(vd->vdev_psize, l,
 		    offsetof(vdev_label_t, vl_be)), VDEV_PAD_SIZE,
@@ -2269,6 +2308,9 @@ vdev_open(vdev_t *vd, cred_t *cred)
 		return (error);
 	}
 
+	if (error == 0 && vd->vdev_top == vd)
+		error = vdev_zoned_open_top(vd);
+
 	/*
 	 * Physical volume size should never be larger than its max size, unless
 	 * the disk has shrunk while we were reading it or the device is buggy
@@ -2349,10 +2391,24 @@ vdev_open(vdev_t *vd, cred_t *cred)
 			    VDEV_AUX_TOO_SMALL);
 			return (SET_ERROR(EOVERFLOW));
 		}
+		uint64_t lsize = vdev_label_start_size(vd) +
+		    vdev_label_end_size(vd);
+
+		if (osize <= lsize || max_osize <= lsize) {
+			vdev_set_state(vd, B_TRUE, VDEV_STATE_CANT_OPEN,
+			    VDEV_AUX_TOO_SMALL);
+			return (SET_ERROR(EOVERFLOW));
+		}
 		psize = osize;
-		asize = osize - (VDEV_LABEL_START_SIZE + VDEV_LABEL_END_SIZE);
-		max_asize = max_osize - (VDEV_LABEL_START_SIZE +
-		    VDEV_LABEL_END_SIZE);
+		asize = osize - lsize;
+		max_asize = max_osize - lsize;
+		if (VDEV_ZONE_SHIFT(vd) != 0) {
+			/* Whole zones only; a runt zone at the end is lost. */
+			asize = P2ALIGN_TYPED(asize,
+			    1ULL << VDEV_ZONE_SHIFT(vd), uint64_t);
+			max_asize = P2ALIGN_TYPED(max_asize,
+			    1ULL << VDEV_ZONE_SHIFT(vd), uint64_t);
+		}
 	} else {
 		if (vd->vdev_parent != NULL && osize < SPA_MINDEVSIZE -
 		    (VDEV_LABEL_START_SIZE + VDEV_LABEL_END_SIZE)) {
@@ -3162,6 +3218,10 @@ vdev_metaslab_set_size(vdev_t *vd)
 	}
 	if (vd->vdev_ops->vdev_op_metaslab_size)
 		vd->vdev_ops->vdev_op_metaslab_size(vd, &ms_shift);
+
+	/* On a zoned vdev a metaslab is a zone (vdev_zoned.c). */
+	if (vd->vdev_zone_shift != 0)
+		ms_shift = vd->vdev_zone_shift;
 
 	vd->vdev_ms_shift = ms_shift;
 	ASSERT3U(vd->vdev_ms_shift, >=, SPA_MAXBLOCKSHIFT);
@@ -4419,6 +4479,8 @@ vdev_sync_done(vdev_t *vd, uint64_t txg)
 		metaslab_sync_reassess(vd->vdev_mg);
 		if (vd->vdev_log_mg != NULL)
 			metaslab_sync_reassess(vd->vdev_log_mg);
+		if (vd->vdev_zoned_mg != NULL)
+			metaslab_sync_reassess(vd->vdev_zoned_mg);
 	}
 }
 
@@ -5259,8 +5321,8 @@ vdev_get_stats_ex(vdev_t *vd, vdev_stat_t *vs, vdev_stat_ex_t *vsx)
 
 		if (vd->vdev_ops->vdev_op_leaf) {
 			vs->vs_pspace = vd->vdev_psize;
-			vs->vs_rsize += VDEV_LABEL_START_SIZE +
-			    VDEV_LABEL_END_SIZE;
+			vs->vs_rsize += vdev_label_start_size(vd) +
+			    vdev_label_end_size(vd);
 			/*
 			 * Report initializing progress. Since we don't
 			 * have the initializing locks held, this is only

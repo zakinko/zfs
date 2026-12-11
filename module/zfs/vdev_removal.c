@@ -38,6 +38,7 @@
 #include <sys/abd.h>
 #include <sys/vdev_initialize.h>
 #include <sys/vdev_trim.h>
+#include <sys/vdev_zoned.h>
 #include <sys/trace_zfs.h>
 
 /*
@@ -2292,6 +2293,14 @@ spa_vdev_remove_top_check(vdev_t *vd)
 		return (SET_ERROR(ENOTSUP));
 
 	if (!spa_feature_is_enabled(spa, SPA_FEATURE_DEVICE_REMOVAL))
+		return (SET_ERROR(ENOTSUP));
+
+	/*
+	 * Removal copies segments to wherever the allocator puts them,
+	 * in no particular order, and remaps reads through an indirect
+	 * vdev; neither fits a zoned vdev as source or destination.
+	 */
+	if (vdev_zoned_count(spa->spa_root_vdev) != 0)
 		return (SET_ERROR(ENOTSUP));
 
 	/*

@@ -36,9 +36,14 @@ typedef struct vdev_zone {
 extern int zfs_zoned_enabled;
 
 extern void vdev_zoned_parse(vdev_t *vd, nvlist_t *nv);
+extern void vdev_zoned_parse_top(vdev_t *vd, nvlist_t *nv);
+extern void vdev_zoned_config_generate(vdev_t *vd, nvlist_t *nv);
 extern void vdev_zoned_copy(vdev_t *svd, vdev_t *dvd);
 extern void vdev_zoned_free(vdev_t *vd);
 extern int vdev_zoned_open(vdev_t *vd, uint64_t zone_size, uint64_t psize);
+extern int vdev_zoned_open_top(vdev_t *vd);
+extern boolean_t vdev_zoned_ms_seq(vdev_t *vd, uint64_t msid);
+extern uint64_t vdev_zoned_count(vdev_t *rvd);
 
 #ifdef	__cplusplus
 }

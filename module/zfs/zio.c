@@ -1675,7 +1675,7 @@ zio_vdev_child_io(zio_t *pio, blkptr_t *bp, vdev_t *vd, uint64_t offset,
 
 	if (vd->vdev_ops->vdev_op_leaf) {
 		ASSERT0(vd->vdev_children);
-		offset += VDEV_LABEL_START_SIZE;
+		offset += vdev_label_start_size(vd);
 	}
 
 	flags |= ZIO_VDEV_CHILD_FLAGS(pio);
