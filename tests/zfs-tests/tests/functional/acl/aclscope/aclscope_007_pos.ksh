@@ -39,7 +39,7 @@ log_must user_run $ZFS_ACL_STAFF1 "echo hello > $f"
 log_must user_run $ZFS_ACL_STAFF1 chflags nodump $f
 log_must user_run $ZFS_ACL_STAFF1 chflags dump $f
 
-aclscope_dir $d $ZFS_ACL_STAFF1 $DIRRW s $ZFS_ACL_STAFF2 x Ws
+aclscope_dir $d $ZFS_ACL_STAFF1 $DIRRW s $ZFS_ACL_STAFF2 x aWs
 log_mustnot user_run $ZFS_ACL_STAFF1 chflags nodump $f
 log_must user_run $ZFS_ACL_STAFF2 chflags nodump $f
 log_must eval "ls -lo $f | grep -q nodump"
