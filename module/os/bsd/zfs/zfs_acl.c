@@ -3096,6 +3096,30 @@ zfs_fastaccesschk_execute(znode_t *zdp, cred_t *cr)
 
 
 /*
+ * Under aclscope=directory, may cr change the status of zp (the mode, the
+ * file flags)?  As AFS's Check_PermissionRights() has it for a status
+ * store (src/viced/afsfileprocs.c): a file takes the write right of its
+ * directory, which aclscope=directory gives as write_attributes, and a
+ * directory takes delete or insert on its own ACL, here delete_child, or
+ * add_file or add_subdirectory.  The Admin Guide (HDRWQ580) asks for
+ * delete, insert and lookup on a directory; this follows the source.
+ */
+int
+zfs_zaccess_dirscope_status(znode_t *zp, boolean_t skipaclchk, cred_t *cr)
+{
+	int error;
+
+	if (ZTOV(zp)->v_type != VDIR)
+		return (zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0, skipaclchk,
+		    cr));
+	if ((error = zfs_zaccess(zp, ACE_DELETE_CHILD, 0, skipaclchk,
+	    cr)) == 0 ||
+	    (error = zfs_zaccess(zp, ACE_ADD_FILE, 0, skipaclchk, cr)) == 0)
+		return (0);
+	return (zfs_zaccess(zp, ACE_ADD_SUBDIRECTORY, 0, skipaclchk, cr));
+}
+
+/*
  * Determine whether Access should be granted/denied.
  *
  * The least priv subsystem is always consulted as a basic privilege

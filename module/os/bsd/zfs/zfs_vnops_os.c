@@ -2383,9 +2383,9 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 
 	/*
 	 * Under aclscope=directory the mode takes no part in access, so
-	 * changing it needs what changing other attributes needs, as AFS
-	 * lets a holder of the write right store the mode.  The set-id
-	 * bits stay with the privileged.
+	 * changing it needs what storing a status needs in AFS; see
+	 * zfs_zaccess_dirscope_status().  The set-id bits stay with the
+	 * privileged.
 	 */
 	if ((mask & AT_MODE) &&
 	    zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
@@ -2394,8 +2394,8 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 			zfs_exit(zfsvfs, FTAG);
 			return (err);
 		}
-		if ((err = zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0,
-		    skipaclchk, cr)) != 0) {
+		if ((err = zfs_zaccess_dirscope_status(zp, skipaclchk,
+		    cr)) != 0) {
 			zfs_exit(zfsvfs, FTAG);
 			return (err);
 		}
@@ -5286,16 +5286,14 @@ zfs_netbsd_setattr(void *v)
 		/*
 		 * Under aclscope=directory the owner has no rights of its
 		 * own.  AFS has no file flags; the nearest it has is the
-		 * status of a file (mode, times), which whoever holds the
-		 * write right of the directory may store, so the user
-		 * flags need write_attributes, as chmod does there.  The
-		 * system flags stay with the privileged.
+		 * status of a file or directory, so the user flags need
+		 * what chmod needs there; see zfs_zaccess_dirscope_status().
+		 * The system flags stay with the privileged.
 		 */
 		if (zp->z_zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY)
 			fs_decision = (action & KAUTH_VNODE_WRITE_SYSFLAGS) ?
 			    genfs_can_chflags(vp, cred, (uid_t)-1, true) :
-			    zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0, B_FALSE,
-			    cred);
+			    zfs_zaccess_dirscope_status(zp, B_FALSE, cred);
 		else
 			fs_decision = genfs_can_chflags(vp, cred, zp->z_uid,
 			    (action & KAUTH_VNODE_WRITE_SYSFLAGS) != 0);
