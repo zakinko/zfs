@@ -2288,7 +2288,9 @@ metaslab_verify_space(metaslab_t *msp, uint64_t txg)
 	 * not allocated is not free either: only the zone past it is.
 	 */
 	if (metaslab_is_zoned(msp)) {
+		/* A retired zone is not allocated from at all. */
 		VERIFY3U(zfs_range_tree_space(msp->ms_allocatable), ==,
+		    msp->ms_zone_retired && msp->ms_zone_wp == 0 ? 0 :
 		    msp->ms_size - msp->ms_zone_wp);
 		return;
 	}
