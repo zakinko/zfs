@@ -55,8 +55,9 @@ typeset nb=$NULLB_CFG/zfszdcond
 log_must eval "echo $((5 * 131072)) > $nb/zone_offline"
 log_must eval "echo $((6 * 131072)) > $nb/zone_readonly"
 blkzone report $a | sed -n '6,7p'
-blkzone report $a | grep -q 'oflne\|OFFLINE\|offline' || \
-    log_fail "zone 5 is not offline"
+# blkzone prints the condition as "zcond:15(of)" and "zcond:13(ro)".
+blkzone report $a | grep -q 'zcond:15' || log_fail "zone 5 is not offline"
+blkzone report $a | grep -q 'zcond:13' || log_fail "zone 6 is not read only"
 
 log_must zpool create -f $TESTPOOL $a
 log_must eval "echo 1 > /proc/spl/kstat/zfs/dbgmsg"
