@@ -32,6 +32,7 @@ jobs:
             libtool-bin ksh fio acl bc lsscsi parted
           chmod a+rx $HOME
       - name: Build
+        id: build
         run: |
           git log -1 --format='%H %s'
           ./autogen.sh
@@ -74,6 +75,8 @@ jobs:
           make -s -j$(nproc) >/dev/null
       - name: ZTS
         id: zts
+        # Style says what to tidy; the tests run regardless.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           mkdir -p $RUNNER_TEMP/out
           sudo ./scripts/zfs-helpers.sh -i

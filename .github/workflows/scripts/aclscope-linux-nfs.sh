@@ -258,6 +258,9 @@ chmod 0000 $B/tank/pt/r $B/tank/pt/w
 P=/opt/pynfs/nfs4.0	# built and given st_ownerov.py by the workflow
 ov() { OVDIR=$1 python3 $P/testserver.py --secure --maketree --uid 5003 --gid 5000 \
     127.0.0.1:/pt OWNOV1 OWNOV2 2>&1 | tee $out/pynfs-${1%%/*}.txt | grep -E '(READ|WRITE) status'; }
+echo "== auth.unix.ip and exports before pynfs"
+cat /proc/net/rpc/auth.unix.ip/content
+exportfs -v
 r=$(ov afs/o); echo "$r"
 case "$r" in *NFS4_OK*) echo "FAIL: owner passed under aclscope=directory";;
 *NFS4ERR_ACCESS*) echo "PASS: owner refused under aclscope=directory";;
