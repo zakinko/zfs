@@ -659,6 +659,9 @@ vdev_zoned_io_start(zio_t *zio)
 		return (B_TRUE);
 	}
 	if (zio->io_offset != g->vzg_next[z]) {
+		vdev_dbgmsg(vd, "zoned: hold %llx+%llx, next %llx",
+		    (u_longlong_t)zio->io_offset, (u_longlong_t)zio->io_size,
+		    (u_longlong_t)g->vzg_next[z]);
 		avl_add(&g->vzg_pending, w);
 		mutex_exit(&g->vzg_lock);
 		return (B_TRUE);
