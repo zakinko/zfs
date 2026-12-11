@@ -3659,7 +3659,8 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 		    needed_bits & ~checkmode, needed_bits);
 
 		if (error == 0 && (working_mode & ACE_WRITE_OWNER))
-			error = dirscope ? secpolicy_vnode_setdac_priv(cr, owner) :
+			error = dirscope ?
+			    secpolicy_vnode_setdac_priv(cr, owner) :
 			    secpolicy_vnode_chown(cr, owner);
 		/*
 		 * Privilege is not a default right of the owner and is not
@@ -3676,7 +3677,8 @@ zfs_zaccess_idmap(znode_t *zp, int mode, int flags, boolean_t skipaclchk,
 			error = secpolicy_vnode_remove(cr);
 
 		if (error == 0 && (working_mode & ACE_SYNCHRONIZE)) {
-			error = dirscope ? secpolicy_vnode_setdac_priv(cr, owner) :
+			error = dirscope ?
+			    secpolicy_vnode_setdac_priv(cr, owner) :
 			    secpolicy_vnode_chown(cr, owner);
 		}
 		if (error == 0) {
