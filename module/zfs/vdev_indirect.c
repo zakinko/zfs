@@ -350,8 +350,8 @@ vdev_indirect_mark_obsolete(vdev_t *vd, uint64_t offset, uint64_t size)
 	spa_t *spa = vd->vdev_spa;
 
 	ASSERT3U(vd->vdev_indirect_config.vic_mapping_object, !=, 0);
-	ASSERT(vd->vdev_removing || vd->vdev_ops == &vdev_indirect_ops);
-	ASSERT0(vd->vdev_shrink_offset);
+	ASSERT(vd->vdev_removing || vd->vdev_ops == &vdev_indirect_ops ||
+	    vdev_is_shrink_mapped(vd));
 	ASSERT(size > 0);
 	VERIFY(vdev_indirect_mapping_entry_for_offset(
 	    vd->vdev_indirect_mapping, offset) != NULL);
@@ -435,10 +435,15 @@ vdev_indirect_should_condense(vdev_t *vd)
 
 	/*
 	 * The mapping object size must not change while we are
-	 * condensing, so we can only condense indirect vdevs
-	 * (not vdevs that are still in the middle of being removed).
+	 * condensing, so we can only condense indirect vdevs, and vdevs
+	 * that have finished a shrink (not vdevs that are still in the
+	 * middle of being removed or shrunk).
 	 */
-	if (vd->vdev_ops != &vdev_indirect_ops)
+	if (!vdev_mapping_is_final(vd))
+		return (B_FALSE);
+
+	/* A shrink in a pool without precise counts is never condensed. */
+	if (!spa_feature_is_active(spa, SPA_FEATURE_OBSOLETE_COUNTS))
 		return (B_FALSE);
 
 	/*
@@ -517,7 +522,7 @@ spa_condense_indirect_complete_sync(void *arg, dmu_tx_t *tx)
 	    vdev_indirect_mapping_num_entries(sci->sci_new_mapping);
 
 	ASSERT(dmu_tx_is_syncing(tx));
-	ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+	ASSERT(vdev_mapping_is_final(vd));
 	ASSERT3P(sci, ==, spa->spa_condensing_indirect);
 	for (int i = 0; i < TXG_SIZE; i++) {
 		ASSERT(list_is_empty(&sci->sci_new_mapping_entries[i]));
@@ -624,7 +629,7 @@ spa_condense_indirect_generate_new_mapping(vdev_t *vd,
 	uint64_t old_num_entries =
 	    vdev_indirect_mapping_num_entries(old_mapping);
 
-	ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+	ASSERT(vdev_mapping_is_final(vd));
 	ASSERT3U(vd->vdev_id, ==, spa->spa_condensing_indirect_phys.scip_vdev);
 
 	zfs_dbgmsg("starting condense of vdev %llu from index %llu",
@@ -694,7 +699,7 @@ spa_condense_indirect_thread(void *arg, zthr_t *zthr)
 	ASSERT3U(vd->vdev_id, ==, scip->scip_vdev);
 	ASSERT(scip->scip_next_mapping_object != 0);
 	ASSERT(scip->scip_prev_obsolete_sm_object != 0);
-	ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+	ASSERT(vdev_mapping_is_final(vd));
 
 	for (int i = 0; i < TXG_SIZE; i++) {
 		/*
@@ -708,7 +713,8 @@ spa_condense_indirect_thread(void *arg, zthr_t *zthr)
 	}
 
 	VERIFY0(space_map_open(&prev_obsolete_sm, spa->spa_meta_objset,
-	    scip->scip_prev_obsolete_sm_object, 0, vd->vdev_asize, 0));
+	    scip->scip_prev_obsolete_sm_object, 0, vdev_dva_max_offset(vd),
+	    0));
 	counts = vdev_indirect_mapping_load_obsolete_counts(old_mapping);
 	if (prev_obsolete_sm != NULL) {
 		vdev_indirect_mapping_load_obsolete_spacemap(old_mapping,
@@ -788,7 +794,7 @@ spa_condense_indirect_start_sync(vdev_t *vd, dmu_tx_t *tx)
 	ASSERT0(scip->scip_prev_obsolete_sm_object);
 	ASSERT0(scip->scip_vdev);
 	ASSERT(dmu_tx_is_syncing(tx));
-	ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+	ASSERT(vdev_mapping_is_final(vd));
 	ASSERT(spa_feature_is_active(spa, SPA_FEATURE_OBSOLETE_COUNTS));
 	ASSERT(vdev_indirect_mapping_num_entries(vd->vdev_indirect_mapping));
 
@@ -842,7 +848,8 @@ vdev_indirect_sync_obsolete(vdev_t *vd, dmu_tx_t *tx)
 
 	ASSERT3U(vic->vic_mapping_object, !=, 0);
 	ASSERT(zfs_range_tree_space(vd->vdev_obsolete_segments) > 0);
-	ASSERT(vd->vdev_removing || vd->vdev_ops == &vdev_indirect_ops);
+	ASSERT(vd->vdev_removing || vd->vdev_ops == &vdev_indirect_ops ||
+	    vdev_is_shrink_mapped(vd));
 	ASSERT(spa_feature_is_enabled(spa, SPA_FEATURE_OBSOLETE_COUNTS));
 
 	uint64_t obsolete_sm_object;
@@ -861,7 +868,7 @@ vdev_indirect_sync_obsolete(vdev_t *vd, dmu_tx_t *tx)
 		spa_feature_incr(spa, SPA_FEATURE_OBSOLETE_COUNTS, tx);
 		VERIFY0(space_map_open(&vd->vdev_obsolete_sm,
 		    spa->spa_meta_objset, obsolete_sm_object,
-		    0, vd->vdev_asize, 0));
+		    0, vdev_dva_max_offset(vd), 0));
 	}
 
 	ASSERT(vd->vdev_obsolete_sm != NULL);

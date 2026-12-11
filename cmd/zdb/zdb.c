@@ -7345,7 +7345,8 @@ zdb_load_obsolete_counts(vdev_t *vd)
 	    scip->scip_prev_obsolete_sm_object != 0) {
 		space_map_t *prev_obsolete_sm = NULL;
 		VERIFY0(space_map_open(&prev_obsolete_sm, spa->spa_meta_objset,
-		    scip->scip_prev_obsolete_sm_object, 0, vd->vdev_asize, 0));
+		    scip->scip_prev_obsolete_sm_object, 0,
+		    vdev_dva_max_offset(vd), 0));
 		vdev_indirect_mapping_load_obsolete_spacemap(vim, counts,
 		    prev_obsolete_sm);
 		space_map_close(prev_obsolete_sm);
@@ -8669,7 +8670,7 @@ verify_device_removal_feature_counts(spa_t *spa)
 	if (scip->scip_next_mapping_object != 0) {
 		vdev_t *vd = spa->spa_root_vdev->vdev_child[scip->scip_vdev];
 		ASSERT(scip->scip_prev_obsolete_sm_object != 0);
-		ASSERT3P(vd->vdev_ops, ==, &vdev_indirect_ops);
+		ASSERT(vdev_mapping_is_final(vd));
 
 		(void) printf("Condensing indirect vdev %llu: new mapping "
 		    "object %llu, prev obsolete sm %llu\n",
@@ -8681,7 +8682,7 @@ verify_device_removal_feature_counts(spa_t *spa)
 			VERIFY0(space_map_open(&prev_obsolete_sm,
 			    spa->spa_meta_objset,
 			    scip->scip_prev_obsolete_sm_object,
-			    0, vd->vdev_asize, 0));
+			    0, vdev_dva_max_offset(vd), 0));
 			dump_spacemap(spa->spa_meta_objset, prev_obsolete_sm);
 			(void) printf("\n");
 			space_map_close(prev_obsolete_sm);
@@ -8696,7 +8697,7 @@ verify_device_removal_feature_counts(spa_t *spa)
 
 		if (vic->vic_mapping_object != 0) {
 			ASSERT(vd->vdev_ops == &vdev_indirect_ops ||
-			    vd->vdev_removing);
+			    vd->vdev_removing || vdev_is_shrink_mapped(vd));
 			indirect_vdev_count++;
 
 			if (vd->vdev_indirect_mapping->vim_havecounts) {

@@ -11159,7 +11159,8 @@ vdev_indirect_state_sync_verify(vdev_t *vd)
 	if (obsolete_sm_object != 0) {
 		ASSERT(vd->vdev_obsolete_sm != NULL);
 		ASSERT(vd->vdev_removing ||
-		    vd->vdev_ops == &vdev_indirect_ops);
+		    vd->vdev_ops == &vdev_indirect_ops ||
+		    vdev_is_shrink_mapped(vd));
 		ASSERT(vdev_indirect_mapping_num_entries(vim) > 0);
 		ASSERT(vdev_indirect_mapping_bytes_mapped(vim) > 0);
 		ASSERT3U(obsolete_sm_object, ==,

@@ -5710,9 +5710,10 @@ metaslab_free_impl(vdev_t *vd, uint64_t offset, uint64_t size,
 	if (vdev_shrunk_offset(vd, offset)) {
 		/*
 		 * The metaslab this was allocated from has been given up;
-		 * free the copy that the mapping points to.  These vdevs
-		 * do not keep obsolete counts.
+		 * free the copy that the mapping points to, as for an
+		 * indirect vdev below.
 		 */
+		vdev_indirect_mark_obsolete(vd, offset, size);
 		vdev_indirect_ops.vdev_op_remap(vd, offset, size,
 		    metaslab_free_impl_cb, &checkpoint);
 	} else if (spa->spa_vdev_removal != NULL &&

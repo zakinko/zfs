@@ -128,3 +128,11 @@ function vsl_alloc_from # pool first
 		s += mss - $8 }
 	    END { print s + 0 }'
 }
+
+# The number of entries in the indirect mapping of the first top-level
+# vdev, as zdb prints it (0 if it has none).
+function vsl_vim_count # pool
+{
+	zpool sync $1
+	zdb -m $1 | awk '/vim_count = / { n = $3; exit } END { print n + 0 }'
+}

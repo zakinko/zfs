@@ -1293,7 +1293,8 @@ vdev_free(vdev_t *vd)
 
 	if (vd->vdev_obsolete_sm != NULL) {
 		ASSERT(vd->vdev_removing ||
-		    vd->vdev_ops == &vdev_indirect_ops);
+		    vd->vdev_ops == &vdev_indirect_ops ||
+		    vdev_is_shrink_mapped(vd));
 		space_map_close(vd->vdev_obsolete_sm);
 		vd->vdev_obsolete_sm = NULL;
 	}
@@ -4294,7 +4295,7 @@ vdev_load(vdev_t *vd)
 		ASSERT0P(vd->vdev_obsolete_sm);
 
 		if ((error = space_map_open(&vd->vdev_obsolete_sm, mos,
-		    obsolete_sm_object, 0, vd->vdev_asize, 0))) {
+		    obsolete_sm_object, 0, vdev_dva_max_offset(vd), 0))) {
 			vdev_set_state(vd, B_FALSE, VDEV_STATE_CANT_OPEN,
 			    VDEV_AUX_CORRUPT_DATA);
 			vdev_dbgmsg(vd, "vdev_load: space_map_open failed for "
@@ -4477,7 +4478,8 @@ vdev_sync(vdev_t *vd, uint64_t txg)
 	dmu_tx_t *tx = dmu_tx_create_assigned(spa->spa_dsl_pool, txg);
 	if (zfs_range_tree_space(vd->vdev_obsolete_segments) > 0) {
 		ASSERT(vd->vdev_removing ||
-		    vd->vdev_ops == &vdev_indirect_ops);
+		    vd->vdev_ops == &vdev_indirect_ops ||
+		    vdev_is_shrink_mapped(vd));
 
 		vdev_indirect_sync_obsolete(vd, tx);
 
@@ -6097,6 +6099,29 @@ vdev_shrunk_offset(vdev_t *vd, uint64_t offset)
 {
 	return (vd->vdev_shrink_offset != 0 && vd == vd->vdev_top &&
 	    offset >= vd->vdev_shrink_offset);
+}
+
+/*
+ * A concrete top-level vdev that is moving, or has moved, the blocks past
+ * its devsize_limit has an indirect mapping of its own, and tracks what
+ * becomes obsolete in it as an indirect vdev does.
+ */
+boolean_t
+vdev_is_shrink_mapped(vdev_t *vd)
+{
+	return (vd->vdev_ops != &vdev_indirect_ops && !vd->vdev_removing &&
+	    vd->vdev_indirect_config.vic_mapping_object != 0);
+}
+
+/*
+ * The mapping of an indirect vdev, or of a vdev that has finished a
+ * shrink, no longer grows and may be condensed.
+ */
+boolean_t
+vdev_mapping_is_final(vdev_t *vd)
+{
+	return (vd->vdev_ops == &vdev_indirect_ops ||
+	    vd->vdev_shrink_offset != 0);
 }
 
 /*
