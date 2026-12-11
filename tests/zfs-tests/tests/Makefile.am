@@ -462,6 +462,8 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/acl/aclscope/aclscope_002_pos.ksh \
 	functional/acl/aclscope/aclscope_003_pos.ksh \
 	functional/acl/aclscope/aclscope_004_pos.ksh \
+	functional/acl/aclscope/aclscope_005_pos.ksh \
+	functional/acl/aclscope/aclscope_006_pos.ksh \
 	functional/acl/aclscope/cleanup.ksh \
 	functional/acl/aclscope/setup.ksh \
 	functional/acl/nfsv4/cleanup.ksh \
