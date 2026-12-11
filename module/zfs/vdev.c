@@ -2043,7 +2043,12 @@ vdev_probe(vdev_t *vd, zio_t *zio)
 		return (NULL);
 	}
 
-	for (int l = 1; l < VDEV_LABELS; l++) {
+	/*
+	 * The probe writes back what it reads, which a zoned leaf can only
+	 * take in its front labels (vdev_label_end_size()).
+	 */
+	int nlabels = VDEV_ZONE_SHIFT(vd) != 0 ? VDEV_LABELS / 2 : VDEV_LABELS;
+	for (int l = 1; l < nlabels; l++) {
 		zio_nowait(zio_read_phys(pio, vd,
 		    vdev_label_offset(vd->vdev_psize, l,
 		    offsetof(vdev_label_t, vl_be)), VDEV_PAD_SIZE,
