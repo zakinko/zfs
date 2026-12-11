@@ -1012,6 +1012,21 @@ zpl_ioctl_getflags(struct file *filp, void __user *arg)
 
 #define	fchange(f0, f1, b0, b1) (!((f0) & (b0)) != !((f1) & (b1)))
 
+/*
+ * Under aclscope=directory the owner of a file has no rights of its own.
+ * AFS has no file flags, and lets whoever holds the directory's write
+ * right store a file's status, so the flags need write_attributes, as
+ * chmod does.  The system flags stay with CAP_LINUX_IMMUTABLE above.
+ */
+static boolean_t
+zpl_may_setflags(struct inode *ip)
+{
+	if (ZFS_ACLSCOPE_DIR(ITOZSB(ip)))
+		return (zfs_zaccess(ITOZ(ip), ACE_WRITE_ATTRIBUTES, 0,
+		    B_FALSE, CRED()) == 0);
+	return (zpl_inode_owner_or_capable(zfs_init_idmap, ip));
+}
+
 static int
 __zpl_ioctl_setflags(struct inode *ip, uint32_t ioctl_flags, xvattr_t *xva)
 {
@@ -1030,7 +1045,7 @@ __zpl_ioctl_setflags(struct inode *ip, uint32_t ioctl_flags, xvattr_t *xva)
 	    !capable(CAP_LINUX_IMMUTABLE))
 		return (-EPERM);
 
-	if (!zpl_inode_owner_or_capable(zfs_init_idmap, ip))
+	if (!zpl_may_setflags(ip))
 		return (-EACCES);
 
 	xva_init(xva);
@@ -1204,7 +1219,7 @@ __zpl_ioctl_setdosflags(struct inode *ip, uint64_t ioctl_flags, xvattr_t *xva)
 	    !capable(CAP_LINUX_IMMUTABLE))
 		return (-EPERM);
 
-	if (!zpl_inode_owner_or_capable(zfs_init_idmap, ip))
+	if (!zpl_may_setflags(ip))
 		return (-EACCES);
 
 	xva_init(xva);
