@@ -504,6 +504,9 @@ struct metaslab {
 	 * offset from ms_start.  Nothing below it is allocatable.
 	 */
 	uint64_t	ms_zone_wp;
+	boolean_t	ms_zone_retired; /* live blocks moved out (GC 2) */
+	boolean_t	ms_zone_gone;	/* retired and its zone reused */
+	uint_t		ms_zone_gc_tries; /* GC passes that left it a victim */
 
 	metaslab_group_t *ms_group;	/* metaslab group		*/
 	avl_node_t	ms_group_node;	/* node in metaslab group tree	*/

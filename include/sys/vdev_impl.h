@@ -267,6 +267,12 @@ struct vdev {
 	uint64_t	*vdev_zone_conv; /* conventional zone runs	*/
 	uint_t		vdev_zone_nconv; /* entries in vdev_zone_conv	*/
 	uint64_t	vdev_zone_nopen; /* partly written seq zones	*/
+	/* Logical to physical zones and moved blocks (vdev_zoned.c) */
+	krwlock_t	vdev_zone_map_lock;
+	uint64_t	*vdev_zone_l2p;	/* physical zone per metaslab	*/
+	uint64_t	vdev_zone_nl2p;	/* entries in vdev_zone_l2p	*/
+	avl_tree_t	vdev_zone_remaps; /* moved blocks, per metaslab	*/
+	boolean_t	vdev_zone_reborn; /* a retired zone awaits reuse */
 	metaslab_t	**vdev_ms;	/* metaslab array		*/
 	txg_list_t	vdev_ms_list;	/* per-txg dirty metaslab lists	*/
 	txg_list_t	vdev_dtl_list;	/* per-txg dirty DTL lists	*/
