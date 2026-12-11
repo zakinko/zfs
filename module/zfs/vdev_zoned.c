@@ -64,6 +64,7 @@ typedef struct vdev_zone_gate {
 	uint64_t	vzg_nzones;
 	uint64_t	*vzg_next;	/* offset of the next write, per zone */
 	uint8_t		*vzg_broken;	/* zone lost a write, per zone */
+	uint64_t	*vzg_fill;	/* zero up to here first, per zone */
 } vdev_zone_gate_t;
 
 /*
@@ -186,6 +187,7 @@ vdev_zoned_gate_create(vdev_t *vd)
 	g->vzg_nzones = vd->vdev_nzones;
 	g->vzg_next = vmem_zalloc(g->vzg_nzones * sizeof (uint64_t), KM_SLEEP);
 	g->vzg_broken = vmem_zalloc(g->vzg_nzones, KM_SLEEP);
+	g->vzg_fill = vmem_zalloc(g->vzg_nzones * sizeof (uint64_t), KM_SLEEP);
 	for (uint64_t z = 0; z < g->vzg_nzones; z++) {
 		g->vzg_next[z] = (z << vd->vdev_zone_shift) +
 		    vd->vdev_zones[z].vz_wp;
@@ -204,6 +206,7 @@ vdev_zoned_gate_destroy(vdev_t *vd)
 	avl_destroy(&g->vzg_pending);
 	vmem_free(g->vzg_next, g->vzg_nzones * sizeof (uint64_t));
 	vmem_free(g->vzg_broken, g->vzg_nzones);
+	vmem_free(g->vzg_fill, g->vzg_nzones * sizeof (uint64_t));
 	mutex_destroy(&g->vzg_lock);
 	kmem_free(g, sizeof (*g));
 	vd->vdev_zgate = NULL;
@@ -460,8 +463,16 @@ vdev_zoned_count(vdev_t *rvd)
 
 /*
  * The write pointer of metaslab msid of a zoned top-level vdev, as an
- * offset into it: the furthest of its leaves' reports.  A leaf that is
- * behind the others has lost writes, and its zone is marked broken.
+ * offset into it: the furthest of its leaves' reports.
+ *
+ * After a crash the device's write pointers are where the writes that
+ * reached it left them, which can be past what the space maps of the
+ * last synced txg allocated; that space is not allocated, and is not
+ * allocatable either until the zone is reset.  The sides of a mirror can
+ * also have got different distances.  A side that is behind is filled
+ * with zeros up to the furthest one, so that both take the next write
+ * at the same offset; whatever it missed there that was still needed is
+ * found by checksum and read from the other side.
  */
 uint64_t
 vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
@@ -485,14 +496,19 @@ vdev_zoned_ms_wp(vdev_t *tvd, uint64_t msid)
 				continue;
 			mutex_enter(&g->vzg_lock);
 			uint64_t lwp = g->vzg_next[z] - start;
-			if (pass == 0) {
+			boolean_t behind = (pass == 1 && lwp < wp &&
+			    !g->vzg_broken[z]);
+			if (pass == 0)
 				wp = MAX(wp, lwp);
-			} else if (lwp != wp && !g->vzg_broken[z]) {
-				vdev_dbgmsg(lvd, "zoned: zone %llu is behind "
-				    "(%llu < %llu)", (u_longlong_t)z,
-				    (u_longlong_t)lwp, (u_longlong_t)wp);
-				g->vzg_broken[z] = 1;
-			}
+			mutex_exit(&g->vzg_lock);
+			if (!behind)
+				continue;
+			vdev_dbgmsg(lvd, "zoned: zone %llu is behind (%llu < "
+			    "%llu)", (u_longlong_t)z, (u_longlong_t)lwp,
+			    (u_longlong_t)wp);
+			/* Filled before the next write (vdev_zoned_io_start) */
+			mutex_enter(&g->vzg_lock);
+			g->vzg_fill[z] = start + wp;
 			mutex_exit(&g->vzg_lock);
 		}
 	}
@@ -526,6 +542,25 @@ vdev_zoned_fill_done(zio_t *zio)
 }
 
 /*
+ * Write zeros at a physical offset of a zoned leaf, in pieces no larger
+ * than the shared zero buffer (abd_get_zeros()).
+ */
+static void
+vdev_zoned_fill_leaf(vdev_t *lvd, uint64_t offset, uint64_t size)
+{
+	while (size != 0) {
+		uint64_t n = MIN(size, SPA_MAXBLOCKSIZE);
+
+		zio_nowait(zio_write_phys(NULL, lvd, offset, n,
+		    abd_get_zeros(n), ZIO_CHECKSUM_OFF, vdev_zoned_fill_done,
+		    NULL, ZIO_PRIORITY_ASYNC_WRITE,
+		    ZIO_FLAG_CANFAIL | ZIO_FLAG_PHYSICAL, B_FALSE));
+		offset += n;
+		size -= n;
+	}
+}
+
+/*
  * Space was allocated in a sequential zone and will not be written: the
  * writes after it would wait for it for ever.  Write zeros there instead.
  */
@@ -541,11 +576,8 @@ vdev_zoned_fill(vdev_t *tvd, uint64_t offset, uint64_t size)
 
 		if (lvd->vdev_zgate == NULL)
 			continue;
-		zio_nowait(zio_write_phys(NULL, lvd,
-		    offset + vdev_label_start_size(lvd), size,
-		    abd_get_zeros(size), ZIO_CHECKSUM_OFF,
-		    vdev_zoned_fill_done, NULL, ZIO_PRIORITY_ASYNC_WRITE,
-		    ZIO_FLAG_CANFAIL | ZIO_FLAG_PHYSICAL, B_FALSE));
+		vdev_zoned_fill_leaf(lvd, offset + vdev_label_start_size(lvd),
+		    size);
 	}
 }
 
@@ -623,8 +655,19 @@ vdev_zoned_io_start(zio_t *zio)
 		return (B_TRUE);
 	}
 	if (zio->io_offset != g->vzg_next[z]) {
+		/*
+		 * This side was behind the other after import
+		 * (vdev_zoned_ms_wp()): zero the gap first, once.
+		 */
+		uint64_t from = g->vzg_next[z], to = g->vzg_fill[z];
+		if (to <= from || zio->io_offset < to)
+			to = 0;
+		else
+			g->vzg_fill[z] = 0;
 		avl_add(&g->vzg_pending, w);
 		mutex_exit(&g->vzg_lock);
+		if (to != 0)
+			vdev_zoned_fill_leaf(vd, from, to - from);
 		return (B_TRUE);
 	}
 

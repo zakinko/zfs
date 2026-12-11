@@ -87,3 +87,20 @@ function zoned_rig_refuses
 	! dd if=/dev/zero of=$1 bs=512 count=1 seek=$2 oflag=direct \
 	    2>/dev/null
 }
+
+# "start wp" in sectors of every sequential zone that is partly written.
+function zoned_open_zones
+{
+	blkzone report $1 | grep -v CONVENTIONAL | \
+	    sed -n 's/.*start: \(0x[0-9a-f]*\), len \(0x[0-9a-f]*\),.*wptr \(0x[0-9a-f]*\).*/\1 \2 \3/p' | \
+	    while read start len wp; do
+		(( wp != 0 && wp < len )) && echo $((start)) $((wp))
+	done
+}
+
+# The write pointers of all sequential zones, one per line.
+function zoned_wps
+{
+	blkzone report $1 | grep -v CONVENTIONAL | \
+	    sed -n 's/.*wptr \(0x[0-9a-f]*\).*/\1/p'
+}
