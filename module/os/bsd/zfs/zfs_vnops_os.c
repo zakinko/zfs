@@ -5266,6 +5266,7 @@ zfs_netbsd_setattr(void *v)
 	if (vap->va_flags != VNOVAL) {
 		u_long fflags = vap->va_flags, cur = 0;
 		kauth_action_t action = KAUTH_VNODE_WRITE_FLAGS;
+		int fs_decision;
 
 		if (zp->z_zfsvfs->z_use_fuids == B_FALSE)
 			return (SET_ERROR(EOPNOTSUPP));
@@ -5282,9 +5283,24 @@ zfs_netbsd_setattr(void *v)
 			action |= KAUTH_VNODE_WRITE_SYSFLAGS;
 		if (cur & (SF_IMMUTABLE | SF_APPEND))
 			action |= KAUTH_VNODE_HAS_SYSFLAGS;
+		/*
+		 * Under aclscope=directory the owner has no rights of its
+		 * own.  AFS has no file flags; the nearest it has is the
+		 * status of a file (mode, times), which whoever holds the
+		 * write right of the directory may store, so the user
+		 * flags need write_attributes, as chmod does there.  The
+		 * system flags stay with the privileged.
+		 */
+		if (zp->z_zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY)
+			fs_decision = (action & KAUTH_VNODE_WRITE_SYSFLAGS) ?
+			    genfs_can_chflags(vp, cred, (uid_t)-1, true) :
+			    zfs_zaccess(zp, ACE_WRITE_ATTRIBUTES, 0, B_FALSE,
+			    cred);
+		else
+			fs_decision = genfs_can_chflags(vp, cred, zp->z_uid,
+			    (action & KAUTH_VNODE_WRITE_SYSFLAGS) != 0);
 		error = kauth_authorize_vnode(cred, action, vp, NULL,
-		    genfs_can_chflags(vp, cred, zp->z_uid,
-		    (action & KAUTH_VNODE_WRITE_SYSFLAGS) != 0));
+		    fs_decision);
 		if (error != 0)
 			return (error);
 
