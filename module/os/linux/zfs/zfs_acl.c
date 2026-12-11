@@ -47,6 +47,9 @@
 #include <sys/zfeature.h>
 #include <sys/trace_acl.h>
 #include <sys/zpl.h>
+#ifdef HAVE_FILELOCK_HEADER
+#include <linux/filelock.h>
+#endif
 
 #define	ALLOW	ACE_ACCESS_ALLOWED_ACE_TYPE
 #define	DENY	ACE_ACCESS_DENIED_ACE_TYPE
@@ -1483,6 +1486,60 @@ zfs_acl_dirscope_parent(znode_t *zp, znode_t **dzpp)
 	}
 	*dzpp = dzp;
 	return (0);
+}
+
+/*
+ * Under aclscope=directory a change to a directory's ACL changes what
+ * may be done to every file that the directory decides for, but no
+ * lease or NFSv4 delegation on those files hears of it: an NFS client
+ * holding a read delegation goes on reading from its cache.  Start a
+ * break on each such file that has a lease.  O_NONBLOCK only starts it,
+ * so this is safe under the directory's i_rwsem that setxattr and nfsd
+ * hold here.  Only files in core can hold a lease.
+ */
+static boolean_t
+zfs_acl_has_lease(struct inode *ip)
+{
+	struct file_lock_context *ctx = READ_ONCE(ip->i_flctx);
+
+	return (S_ISREG(ip->i_mode) && ctx != NULL &&
+	    !list_empty_careful(&ctx->flc_lease));
+}
+
+static void
+zfs_acl_dirscope_break_leases(znode_t *dzp)
+{
+	zfsvfs_t	*zfsvfs = ZTOZSB(dzp);
+	znode_t		*zp, **zpp;
+	uint64_t	parent;
+	int		n = 0, i = 0;
+
+	mutex_enter(&zfsvfs->z_znodes_lock);
+	for (zp = list_head(&zfsvfs->z_all_znodes); zp != NULL;
+	    zp = list_next(&zfsvfs->z_all_znodes, zp))
+		if (zfs_acl_has_lease(ZTOI(zp)))
+			n++;
+	mutex_exit(&zfsvfs->z_znodes_lock);
+	if (n == 0)
+		return;
+
+	zpp = kmem_alloc(n * sizeof (znode_t *), KM_SLEEP);
+	mutex_enter(&zfsvfs->z_znodes_lock);
+	for (zp = list_head(&zfsvfs->z_all_znodes); zp != NULL && i < n;
+	    zp = list_next(&zfsvfs->z_all_znodes, zp))
+		if (zfs_acl_has_lease(ZTOI(zp)) && igrab(ZTOI(zp)) != NULL)
+			zpp[i++] = zp;
+	mutex_exit(&zfsvfs->z_znodes_lock);
+
+	while (i-- > 0) {
+		zp = zpp[i];
+		if (zp->z_sa_hdl != NULL &&
+		    sa_lookup(zp->z_sa_hdl, SA_ZPL_PARENT(zfsvfs), &parent,
+		    sizeof (parent)) == 0 && parent == dzp->z_id)
+			(void) break_lease(ZTOI(zp), O_WRONLY | O_NONBLOCK);
+		zrele(zp);
+	}
+	kmem_free(zpp, n * sizeof (znode_t *));
 }
 
 /*
@@ -3018,6 +3075,9 @@ top:
 
 	mutex_exit(&zp->z_lock);
 	mutex_exit(&zp->z_acl_lock);
+
+	if (ZFS_ACLSCOPE_DIR(zfsvfs))
+		zfs_acl_dirscope_break_leases(zp);
 
 	return (error);
 }
