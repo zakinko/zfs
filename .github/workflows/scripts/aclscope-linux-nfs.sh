@@ -56,7 +56,7 @@ for p in /sys/module/nfsd/parameters/nfs4_disable_idmapping \
 	[ -e $p ] && echo Y > $p
 done
 rpcbind -w 2>/dev/null || true
-opts=rw,sync,no_root_squash,no_subtree_check
+opts=rw,sync,no_root_squash,no_subtree_check,insecure	# pynfs comes from a high port
 exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$B/tank
 exportfs -o $opts,fsid=1 127.0.0.1:$S
 rpc.mountd
