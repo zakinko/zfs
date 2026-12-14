@@ -39,6 +39,18 @@ function aclscope_dir
 	done
 }
 
+#
+# aclscope_eperm <user> <command ...>
+#
+# The command run as the user fails with EPERM.
+#
+function aclscope_eperm
+{
+	user_run "$@" && log_fail "$* succeeded"
+	grep -q "Operation not permitted" $TEST_BASE_DIR/err || \
+	    log_fail "$* did not fail with EPERM"
+}
+
 function aclscope_on
 {
 	log_must zfs set aclscope=directory $TESTPOOL/$TESTFS
