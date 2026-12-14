@@ -2245,6 +2245,27 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 		int	take_group;
 
 		/*
+		 * Under aclscope=directory only the privileged change the
+		 * owner or the group, the owner too, as
+		 * Check_PermissionRights() answers EPERM to CHOWN and CHGRP
+		 * from a VanillaUser (src/viced/afsfileprocs.c).  Setting
+		 * the owner or the group a file already has is no change.
+		 */
+		if (zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY) {
+			uid_t	ouid;
+			gid_t	ogid;
+
+			zfs_fuid_map_ids(zp, cr, &ouid, &ogid);
+			if ((((mask & AT_UID) && vap->va_uid != ouid) ||
+			    ((mask & AT_GID) && vap->va_gid != ogid)) &&
+			    (err = secpolicy_vnode_chown(vp, cr,
+			    (uid_t)-1)) != 0) {
+				zfs_exit(zfsvfs, FTAG);
+				return (err);
+			}
+		}
+
+		/*
 		 * NOTE: even if a new mode is being set,
 		 * we may clear S_ISUID/S_ISGID bits.
 		 */
@@ -2382,7 +2403,7 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 	}
 
 	/*
-	 * Under aclscope=directory the mode takes no part in access, so
+	 * Under aclscope=directory the mode does not change the ACL, and
 	 * changing it needs what storing a status needs in AFS; see
 	 * zfs_zaccess_dirscope_status().  The set-id bits stay with the
 	 * privileged.

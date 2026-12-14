@@ -725,9 +725,12 @@ Setting an ACL on a file fails with
 .Er EOPNOTSUPP ,
 and a hard link to a file in another directory fails with
 .Er EXDEV .
-The mode takes no part in access:
 .Xr chmod 2
 changes the mode bits and leaves every ACL alone.
+The owner bits of a file's mode restrict what the ACL grants, for everyone
+the owner included, as in AFS:
+reading needs 0400, writing 0200, and executing 0100 and the read right.
+The group and other bits, and the mode of a directory, are not looked at.
 Changing the mode or the user file flags of a file needs
 .Sy write_attributes
 from its directory rather than
@@ -739,12 +742,14 @@ or
 .Sy add_subdirectory
 on its own ACL, as AFS lets the holder of write, or of delete or insert,
 store a status.
-The owner holds no rights beyond what the ACL grants,
+The owner of a file holds no rights beyond what the ACL grants,
 .Sy owner@
 and
 .Sy group@
 entries grant and deny nothing, and only a privileged user may set the
-set user ID or set group ID bits.
+set user ID or set group ID bits or change the owner or the group.
+The owner of the file system's root directory may look up and change the
+ACL of every directory in it, as the owner of an AFS volume may.
 .Fx Ns 's
 .Xr nfsd 8
 does not recall the delegations of the files in a directory when the

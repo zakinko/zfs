@@ -3120,6 +3120,78 @@ zfs_zaccess_dirscope_status(znode_t *zp, boolean_t skipaclchk, cred_t *cr)
 }
 
 /*
+ * The rights AFS gives the owner of a volume on every directory in it,
+ * whatever the ACL says, under aclscope=directory: lookup, as
+ * Check_PermissionRights() grants a fetch to VolumeOwner(), and
+ * administer, as it grants CHK_STOREACL (src/viced/afsfileprocs.c).
+ * The lookup right is the set aclscope=directory maps l to on a
+ * directory.  The owner of the dataset's root directory stands for the
+ * owner of the volume.
+ */
+#define	ZFS_DIRSCOPE_VOLOWNER	(ACE_LIST_DIRECTORY | ACE_EXECUTE | \
+	ACE_READ_ATTRIBUTES | ACE_READ_ACL | ACE_SYNCHRONIZE | ACE_WRITE_ACL)
+
+static int
+zfs_zaccess_dirscope_volowner(znode_t *zp, uint32_t *working_mode,
+    int error, cred_t *cr)
+{
+	zfsvfs_t	*zfsvfs = zp->z_zfsvfs;
+	znode_t		*rzp;
+	uint64_t	uid;
+
+	if (zfsvfs->z_acl_scope != ZFS_ACLSCOPE_DIRECTORY ||
+	    ZTOV(zp)->v_type != VDIR ||
+	    (*working_mode & ~ZFS_DIRSCOPE_VOLOWNER) != 0)
+		return (error);
+	if (zp->z_id == zfsvfs->z_root) {
+		uid = zp->z_uid;
+	} else {
+		if (zfs_zget(zfsvfs, zfsvfs->z_root, &rzp) != 0)
+			return (error);
+		uid = rzp->z_uid;
+		VN_RELE(ZTOV(rzp));
+	}
+	if (zfs_fuid_map_id(zfsvfs, uid, cr, ZFS_OWNER) != crgetuid(cr))
+		return (error);
+	*working_mode = 0;
+	return (0);
+}
+
+/*
+ * Under aclscope=directory the owner bits of a file's mode restrict
+ * what the ACL of its directory gives, for everyone, the owner too:
+ * "If the first r mode bit is not set, no one (including the owner) can
+ * read the file", and the same for w (Admin Guide, HDRWQ580), as the
+ * cache manager's afs_AccessOK() masks the rights by the mode.  Execute
+ * takes the x bit on top of read (afs_AccessOK(), and afs_permission()
+ * in Linux's fs/afs/security.c).  The group and other bits and the mode
+ * of a directory take no part.  What is refused here is left to the
+ * privilege checks, as the rights of system:administrators are not cut.
+ */
+static int
+zfs_zaccess_dirscope_mode(znode_t *zp, uint32_t mode, uint32_t *working_mode,
+    boolean_t *check_privs)
+{
+	uint32_t	missing = 0;
+
+	if (zp->z_zfsvfs->z_acl_scope != ZFS_ACLSCOPE_DIRECTORY ||
+	    ZTOV(zp)->v_type == VDIR)
+		return (0);
+	if ((mode & ACE_READ_DATA) && !(zp->z_mode & S_IRUSR))
+		missing |= ACE_READ_DATA;
+	if ((mode & (ACE_WRITE_DATA | ACE_APPEND_DATA)) &&
+	    !(zp->z_mode & S_IWUSR))
+		missing |= mode & (ACE_WRITE_DATA | ACE_APPEND_DATA);
+	if ((mode & ACE_EXECUTE) && !(zp->z_mode & S_IXUSR))
+		missing |= ACE_EXECUTE;
+	if (missing == 0)
+		return (0);
+	*working_mode = missing;
+	*check_privs = B_TRUE;
+	return (SET_ERROR(EACCES));
+}
+
+/*
  * Determine whether Access should be granted/denied.
  *
  * The least priv subsystem is always consulted as a basic privilege
@@ -3181,6 +3253,14 @@ zfs_zaccess(znode_t *zp, int mode, int flags, boolean_t skipaclchk, cred_t *cr)
 		}
 	}
 
+	/*
+	 * Under aclscope=directory executing a file takes the read right
+	 * too; see zfs_zaccess_dirscope_mode().
+	 */
+	if (zp->z_zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY &&
+	    ZTOV(zp)->v_type != VDIR && (mode & ACE_EXECUTE))
+		mode |= ACE_READ_DATA;
+
 	owner = zfs_fuid_map_id(zp->z_zfsvfs, zp->z_uid, cr, ZFS_OWNER);
 
 	/*
@@ -3216,8 +3296,15 @@ zfs_zaccess(znode_t *zp, int mode, int flags, boolean_t skipaclchk, cred_t *cr)
 	if (working_mode & ACE_EXECUTE)
 		needed_bits |= VEXEC;
 
-	if ((error = zfs_zaccess_common(check_zp, mode, &working_mode,
-	    &check_privs, skipaclchk, cr)) == 0) {
+	error = zfs_zaccess_common(check_zp, mode, &working_mode,
+	    &check_privs, skipaclchk, cr);
+	if (error != 0 && check_privs)
+		error = zfs_zaccess_dirscope_volowner(check_zp, &working_mode,
+		    error, cr);
+	if (error == 0 && !skipaclchk)
+		error = zfs_zaccess_dirscope_mode(check_zp, mode,
+		    &working_mode, &check_privs);
+	if (error == 0) {
 		if (is_attr)
 			VN_RELE(ZTOV(xzp));
 		return (secpolicy_vnode_access2(cr, ZTOV(zp), owner,
@@ -3232,6 +3319,9 @@ zfs_zaccess(znode_t *zp, int mode, int flags, boolean_t skipaclchk, cred_t *cr)
 
 	if (error && (flags & V_APPEND)) {
 		error = zfs_zaccess_append(zp, &working_mode, &check_privs, cr);
+		if (error == 0 && !skipaclchk)
+			error = zfs_zaccess_dirscope_mode(check_zp, mode,
+			    &working_mode, &check_privs);
 	}
 
 	if (error && check_privs) {
