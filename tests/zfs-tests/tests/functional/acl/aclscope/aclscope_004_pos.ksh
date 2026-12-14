@@ -28,7 +28,10 @@
 #	2. Verify staff1 can neither read, chmod nor set an ACL on it.
 #	3. Verify setting an ACL on the file fails with EOPNOTSUPP even
 #	   for root, and that root reads and chmods it.
-#	4. Verify staff1 cannot set the set-user-ID bit where it may chmod.
+#	4. Verify staff1 cannot set the set-user-ID bit where it may chmod,
+#	   and that chown and chgrp fail with EPERM for staff1, its owner,
+#	   as Check_PermissionRights() in OpenAFS's
+#	   src/viced/afsfileprocs.c has it, while root may.
 #
 
 verify_runnable "both"
@@ -45,6 +48,14 @@ aclscope_dir $d $ZFS_ACL_STAFF1 $DIRRW $FILERW
 log_must user_run $ZFS_ACL_STAFF1 "echo hello > $f"
 log_must test "$(stat -f %Su $f)" = "$ZFS_ACL_STAFF1"
 log_mustnot user_run $ZFS_ACL_STAFF1 chmod 04755 $f
+grp=$(stat -f %Sg $f)
+log_must test "$grp" != "$ZFS_ACL_STAFF_GROUP"
+aclscope_eperm $ZFS_ACL_STAFF1 chgrp $ZFS_ACL_STAFF_GROUP $f
+aclscope_eperm $ZFS_ACL_STAFF1 chown $ZFS_ACL_STAFF2 $f
+log_must test "$(stat -f %Su:%Sg $f)" = "$ZFS_ACL_STAFF1:$grp"
+log_must chgrp $ZFS_ACL_STAFF_GROUP $f
+log_must chown $ZFS_ACL_STAFF2 $f
+log_must chown $ZFS_ACL_STAFF1 $f
 
 aclscope_dir $d $ZFS_ACL_STAFF1 $DIRRW "s"
 log_mustnot user_run $ZFS_ACL_STAFF1 cat $f

@@ -19,20 +19,24 @@
 
 #
 # DESCRIPTION:
-#	Under aclscope=directory chmod(2) succeeds and changes the mode,
-#	leaves every ACL alone, and the mode takes no part in access.
+#	Under aclscope=directory chmod(2) succeeds, changes the mode and
+#	leaves every ACL alone, and the owner bits of the mode restrict what
+#	the ACL gives, for the owner too, as in AFS: "If the first r mode
+#	bit is not set, no one (including the owner) can read the file"
+#	(Admin Guide, HDRWQ580).  root is not restricted.
 #
 # STRATEGY:
 #	1. Give staff1 read and write in a directory, staff2 only search.
 #	2. As staff1 create a file and chmod it 000.
-#	3. Verify the mode is 000, staff1 still reads and writes it, and
-#	   the ACL the file shows is unchanged.
-#	4. As root chmod it 0777 and verify staff2 still cannot read it.
+#	3. Verify the mode is 000, the ACL the file shows is unchanged,
+#	   staff1 neither reads nor writes it, and root does both.
+#	4. chmod it 0444 and verify staff1 reads it and does not write it.
+#	5. As root chmod it 0777 and verify staff2 still cannot read it.
 #
 
 verify_runnable "both"
 
-log_assert "aclscope=directory: chmod changes the mode and not access"
+log_assert "aclscope=directory: the owner bits of the mode restrict all"
 log_onexit aclscope_cleanup
 
 aclscope_on
@@ -45,13 +49,22 @@ log_must user_run $ZFS_ACL_STAFF1 "echo hello > $f"
 before=$(getfacl -q $f)
 log_must user_run $ZFS_ACL_STAFF1 chmod 000 $f
 log_must test "$(stat -f %Lp $f)" = "0"
-log_must user_run $ZFS_ACL_STAFF1 cat $f
-log_must user_run $ZFS_ACL_STAFF1 "echo again >> $f"
 after=$(getfacl -q $f)
 log_must test "$before" = "$after"
+log_mustnot user_run $ZFS_ACL_STAFF1 cat $f
+log_mustnot user_run $ZFS_ACL_STAFF1 "echo again >> $f"
+log_must cat $f
+log_must eval "echo root >> $f"
+
+log_must user_run $ZFS_ACL_STAFF1 chmod 0444 $f
+log_must user_run $ZFS_ACL_STAFF1 cat $f
+log_mustnot user_run $ZFS_ACL_STAFF1 "echo again >> $f"
+log_mustnot user_run $ZFS_ACL_STAFF1 "echo again > $f"
+log_must user_run $ZFS_ACL_STAFF1 chmod 0600 $f
+log_must user_run $ZFS_ACL_STAFF1 "echo again >> $f"
 
 log_must chmod 0777 $f
 log_mustnot user_run $ZFS_ACL_STAFF2 cat $f
 log_mustnot user_run $ZFS_ACL_STAFF2 "echo no >> $f"
 
-log_pass "aclscope=directory: chmod changes the mode and not access"
+log_pass "aclscope=directory: the owner bits of the mode restrict all"
