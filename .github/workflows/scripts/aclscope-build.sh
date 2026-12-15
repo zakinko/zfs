@@ -20,13 +20,14 @@ dbg=--enable-debug
     >$out/configure.log 2>&1
 # Build each commit of the series on its own first
 git config --global --add safe.directory "$PWD"
+tip=$(git rev-parse HEAD)
 for c in $(git rev-list --reverse 7fbaf97bc63eda7e97b0f41894044402645188a2..HEAD~1); do
 	git checkout -q $c
 	echo "== $(git log -1 --format=%s)" >>$out/series.log
 	gmake -j$(sysctl -n hw.ncpu) >>$out/series.log 2>&1 || {
 		tail -50 $out/series.log; exit 1; }
 done
-git checkout -q -
+git checkout -q $tip
 gmake -j$(sysctl -n hw.ncpu) >$out/build.log 2>&1 || {
 	tail -50 $out/build.log; exit 1; }
 gmake install >$out/install.log 2>&1
