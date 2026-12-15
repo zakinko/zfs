@@ -18,13 +18,14 @@ dbg=--enable-debug
 ./autogen.sh >$out/autogen.log 2>&1
 ./configure --prefix=/usr/local --with-libintl-prefix=/usr/local $dbg \
     >$out/configure.log 2>&1
-# Build each commit of the series on its own first
+# Build the kernel module at each commit of the series; the Makefiles
+# configure made for the tip name test files the early commits lack
 git config --global --add safe.directory "$PWD"
 tip=$(git rev-parse HEAD)
 for c in $(git rev-list --reverse 7fbaf97bc63eda7e97b0f41894044402645188a2..fb6a9689168980a3dfd2f6f3237f944651ad3a19); do
 	git checkout -q $c
 	echo "== $(git log -1 --format=%s)" >>$out/series.log
-	gmake -j$(sysctl -n hw.ncpu) >>$out/series.log 2>&1 || {
+	gmake -C module -j$(sysctl -n hw.ncpu) >>$out/series.log 2>&1 || {
 		tail -50 $out/series.log; exit 1; }
 done
 git checkout -q $tip
