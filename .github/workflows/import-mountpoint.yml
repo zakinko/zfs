@@ -1,0 +1,82 @@
+name: import-mountpoint
+on:
+  push:
+    branches: [import-mountpoint-warn]
+    paths: [cmd/zpool/zpool_main.c, tests/zfs-tests/tests/functional/cli_root/zpool_import/**, .github/workflows/import-mountpoint.yml]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) ksh fio acl attr bc lsscsi \
+            parted mandoc
+          chmod a+rx $HOME
+      - name: Build
+        run: |
+          set -o pipefail
+          ./autogen.sh >/dev/null
+          ./configure --enable-debug --with-config=all > configure.log
+          make -s -j$(nproc) 2>&1 | tee build.log
+          ! grep -E 'zpool_main\.c:.*(warning|error):' build.log
+      - name: Style
+        run: make -s cstyle && make -s mancheck
+      - name: ZTS
+        run: |
+          sudo ./scripts/zfs-helpers.sh -i
+          sudo ./scripts/zfs.sh
+          for t in zpool_import_mountpoint_busy zpool_import_001_pos zpool_import_rename_001_pos; do
+            sleep 2
+            ./scripts/zfs-tests.sh -v -t tests/functional/cli_root/zpool_import/$t 2>&1 |
+              tee -a zts.log | grep -E '\[(PASS|FAIL|SKIP|KILLED)\]'
+          done
+          sudo grep -h "will be mounted over\|Use 'zpool import -R'" /var/tmp/test_results/*/*/log | head
+          for t in zpool_import_mountpoint_busy zpool_import_001_pos zpool_import_rename_001_pos; do
+            grep -q "$t.*\[PASS\]" zts.log
+          done
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: '15.0'
+          mem: 8192
+          cpu: 4
+          run: |
+            set -ex
+            pkg install -y autoconf automake autoconf-archive gettext-runtime gmake libtool python3 pkgconf >/dev/null
+            r=$(freebsd-version -k | sed 's/-p[0-9]*$//')
+            [ -f /usr/src/sys/conf/newvers.sh ] || { fetch -q -o /var/tmp/src.txz https://download.freebsd.org/releases/amd64/$r/src.txz; tar -C / -xf /var/tmp/src.txz; }
+            ./autogen.sh >/dev/null
+            env MAKE=gmake ./configure --with-config=all >/dev/null
+            gmake -s -j4 2>&1 | tee build.log | grep -E 'zpool_main|warning:|error:' || true
+            ! grep -E 'zpool_main\.c:.*(warning|error):' build.log
+            gmake -s install >/dev/null
+            kldunload zfs 2>/dev/null || true
+            kldload $(find module -name 'openzfs.ko' -o -name 'zfs.ko' | head -1)
+            Z=/usr/local/sbin
+            truncate -s 256m /var/tmp/v1 /var/tmp/v2
+            $Z/zpool create -O mountpoint=none p1 /var/tmp/v1
+            $Z/zfs create -o mountpoint=/busy p1/fs
+            $Z/zpool create -O mountpoint=none p2 /var/tmp/v2
+            $Z/zfs create -o mountpoint=/busy -o canmount=noauto p2/fs
+            $Z/zfs set canmount=on p2/fs
+            $Z/zpool export p2
+            $Z/zpool import -d /var/tmp p2 2>/var/tmp/err; cat /var/tmp/err
+            grep -q "'p2/fs' will be mounted over '/busy'" /var/tmp/err
+            $Z/zpool export p2
+            $Z/zpool import -d /var/tmp -R /mnt p2 2>/var/tmp/err; cat /var/tmp/err
+            ! grep -q "will be mounted over" /var/tmp/err
+            echo PASS freebsd
