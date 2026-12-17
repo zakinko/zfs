@@ -6914,6 +6914,80 @@ struct vop_setacl_args {
 };
 #endif
 
+#if __FreeBSD_version >= 1600034
+/*
+ * Under aclscope=directory the ACL of a directory decides access to the
+ * files in it, so when it changes the NFS server has to recall the
+ * delegations it issued for them: a client holding one goes on using what
+ * it has cached without asking the server.  Only the file's own vnode
+ * tells nfsd which delegations to recall, so go through the files of the
+ * mount whose SA_ZPL_PARENT is the directory; a file that has no vnode
+ * has no delegation either.  nfsd recalls with the file unlocked and
+ * waits for the client, which may look a name up in the directory while
+ * it returns the delegation, so do it from a task, after VOP_SETACL()
+ * has unlocked the directory.
+ */
+typedef struct zfs_dirscope_recall {
+	struct mount	*zr_mp;
+	uint64_t	zr_dir;
+} zfs_dirscope_recall_t;
+
+static void
+zfs_dirscope_recall_task(void *arg)
+{
+	zfs_dirscope_recall_t *zr = arg;
+	void (*recall)(struct vnode *, struct thread *);
+	struct vnode *vp, *mvp;
+	znode_t *zp;
+	uint64_t parent;
+
+	recall = atomic_load_ptr(&vn_deleg_ops.vndeleg_recall);
+	if (recall == NULL || vfs_busy(zr->zr_mp, MBF_NOWAIT) != 0)
+		goto out;
+	MNT_VNODE_FOREACH_ALL(vp, zr->zr_mp, mvp) {
+		if (vp->v_type != VREG || VN_IS_DOOMED(vp) ||
+		    zfsctl_is_node(vp)) {
+			VI_UNLOCK(vp);
+			continue;
+		}
+		if (vget(vp, LK_SHARED | LK_INTERLOCK) != 0)
+			continue;
+		zp = VTOZ(vp);
+		if (zp == NULL || zp->z_sa_hdl == NULL ||
+		    sa_lookup(zp->z_sa_hdl, SA_ZPL_PARENT(zp->z_zfsvfs),
+		    &parent, sizeof (parent)) != 0 || parent != zr->zr_dir) {
+			vput(vp);
+			continue;
+		}
+		VOP_UNLOCK(vp);
+		recall(vp, curthread);
+		vrele(vp);
+	}
+	vfs_unbusy(zr->zr_mp);
+out:
+	vfs_rel(zr->zr_mp);
+	kmem_free(zr, sizeof (*zr));
+}
+
+static void
+zfs_dirscope_recall(znode_t *dzp)
+{
+	zfs_dirscope_recall_t *zr;
+
+	if (atomic_load_ptr(&vn_deleg_ops.vndeleg_recall) == NULL)
+		return;
+	zr = kmem_alloc(sizeof (*zr), KM_SLEEP);
+	zr->zr_mp = dzp->z_zfsvfs->z_vfs;
+	zr->zr_dir = dzp->z_id;
+	vfs_ref(zr->zr_mp);
+	if (taskq_dispatch(system_taskq, zfs_dirscope_recall_task, zr,
+	    TQ_SLEEP) == TASKQID_INVALID) {
+		vfs_rel(zr->zr_mp);
+		kmem_free(zr, sizeof (*zr));
+	}
+}
+#endif
+
 static int
 zfs_freebsd_setacl(struct vop_setacl_args *ap)
 {
@@ -6953,6 +7027,11 @@ zfs_freebsd_setacl(struct vop_setacl_args *ap)
 	aces_from_acl(vsecattr.vsa_aclentp, &vsecattr.vsa_aclcnt, ap->a_aclp);
 	error = zfs_setsecattr(VTOZ(ap->a_vp), &vsecattr, 0, ap->a_cred);
 	kmem_free(aaclp, aclbsize);
+#if __FreeBSD_version >= 1600034
+	if (error == 0 && ap->a_vp->v_type == VDIR &&
+	    VTOZ(ap->a_vp)->z_zfsvfs->z_acl_scope == ZFS_ACLSCOPE_DIRECTORY)
+		zfs_dirscope_recall(VTOZ(ap->a_vp));
+#endif
 
 	return (error);
 }
