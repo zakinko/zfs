@@ -51,7 +51,8 @@ jobs:
               smr/smr_prop smr/smr_rebuild cli_root/zpool_get/vdev_get_zoned; do
             sleep 2  # test-runner names its result directory by the second
             ./scripts/zfs-tests.sh -v -t tests/functional/$t 2>&1 |
-              tee -a $RUNNER_TEMP/out/zts.log | grep -E '\[(PASS|FAIL|SKIP|KILLED)\]'
+              tee -a $RUNNER_TEMP/out/zts.log | grep -E '\[(PASS|FAIL|SKIP|KILLED)\]' ||
+              tail -40 $RUNNER_TEMP/out/zts.log
           done
           for t in vdev_get_zoned smr_prop smr_rebuild; do
             grep -q "$t.*\[PASS\]" $RUNNER_TEMP/out/zts.log
