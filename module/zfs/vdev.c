@@ -587,7 +587,9 @@ vdev_count_leaves(spa_t *spa)
 
 /*
  * A leaf is treated as a drive-managed SMR disk when it says so, or when
- * the smr property says so for a disk that does not.
+ * the smr property says so for a disk that does not.  A host-aware disk
+ * accepts random writes and stages them the same way, and nothing here
+ * issues zone commands to it, so it is treated as drive-managed too.
  */
 static boolean_t
 vdev_leaf_drive_managed(vdev_t *vd)
@@ -597,7 +599,8 @@ vdev_leaf_drive_managed(vdev_t *vd)
 	if (vd->vdev_smr == VDEV_SMR_ON)
 		return (B_TRUE);
 	return (vd->vdev_smr == VDEV_SMR_AUTO &&
-	    vd->vdev_zoned == VDEV_ZONED_DRIVE_MANAGED);
+	    (vd->vdev_zoned == VDEV_ZONED_DRIVE_MANAGED ||
+	    vd->vdev_zoned == VDEV_ZONED_HOST_AWARE));
 }
 
 /*

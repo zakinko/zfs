@@ -26,6 +26,8 @@
 #    mirror holding it next to a file vdev, and the root.  Detaching it
 #    and attaching it again moves the mirror and the root with it, and
 #    the attach is a sequential rebuild though -s was not given.
+# 3. A disk reporting host aware shows host-aware, and is rebuilt
+#    sequentially the same way.
 #
 
 verify_runnable "global"
@@ -88,5 +90,24 @@ log_must eval "zpool events -vH $TESTPOOL1 |
 log_must zpool wait -t scrub $TESTPOOL1
 log_must test "$(zoned_of $TESTPOOL1 mirror-0)" = "drive-managed"
 log_must test "$(zoned_of $TESTPOOL1 root)" = "drive-managed"
+destroy_pool $TESTPOOL1
+unload_scsi_debug
+
+# A host-aware disk is handled as a drive-managed one.
+log_must modprobe scsi_debug dev_size_mb=256 zoned_cap=1
+block_device_wait
+DISK=$(get_debug_device)
+log_must test -n "$DISK"
+log_must test "$(cat /sys/block/$DISK/device/scsi_disk/*/zoned_cap)" = \
+    "host-aware"
+log_must zpool create -f $TESTPOOL1 mirror $DISK $FILE1
+log_must test "$(zoned_of $TESTPOOL1 $DISK)" = "host-aware"
+log_must test "$(zoned_of $TESTPOOL1 mirror-0)" = "host-aware"
+log_must zpool detach $TESTPOOL1 $DISK
+log_must zpool events -c
+log_must zpool attach -w $TESTPOOL1 $FILE1 $DISK
+log_must eval "zpool events -vH $TESTPOOL1 |
+    grep -q 'resilver_type = \"sequential\"'"
+log_must zpool wait -t scrub $TESTPOOL1
 
 log_pass "zoned vdev property reports the device's zoned model"
