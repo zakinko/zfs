@@ -2,6 +2,8 @@ name: aclscope-afs
 
 on:
   workflow_dispatch:
+  push:
+    branches: [aclscope-afs-bits-v1-ci]
 
 concurrency:
   group: aclscope-afs-${{ github.ref }}
