@@ -1,0 +1,148 @@
+diff --git a/lib/libc/posix1e/acl_perm.c b/lib/libc/posix1e/acl_perm.c
+index 9ad10339864..c81570af36d 100644
+--- a/lib/libc/posix1e/acl_perm.c
++++ b/lib/libc/posix1e/acl_perm.c
+@@ -40,7 +40,8 @@ _perm_is_invalid(acl_perm_t perm)
+ 
+ 	/* Check if more than a single bit is set. */
+ 	if ((perm & -perm) == perm &&
+-	    (perm & (ACL_POSIX1E_BITS | ACL_NFS4_PERM_BITS)) == perm)
++	    (perm & (ACL_POSIX1E_BITS | ACL_NFS4_PERM_BITS | ACL_AFS_BITS)) ==
++	    perm)
+ 		return (0);
+ 
+ 	errno = EINVAL;
+diff --git a/lib/libc/posix1e/acl_set.c b/lib/libc/posix1e/acl_set.c
+index 359dda2c161..1b5e4103100 100644
+--- a/lib/libc/posix1e/acl_set.c
++++ b/lib/libc/posix1e/acl_set.c
+@@ -136,7 +136,8 @@ acl_set_permset(acl_entry_t entry_d, acl_permset_t permset_d)
+ 	}
+ 
+ 	if ((*permset_d & ACL_POSIX1E_BITS) != *permset_d) {
+-		if ((*permset_d & ACL_NFS4_PERM_BITS) != *permset_d) {
++		if ((*permset_d & (ACL_NFS4_PERM_BITS | ACL_AFS_BITS)) !=
++		    *permset_d) {
+ 			errno = EINVAL;
+ 			return (-1);
+ 		}
+diff --git a/lib/libc/posix1e/acl_support_nfs4.c b/lib/libc/posix1e/acl_support_nfs4.c
+index 08647651933..ed8649f171e 100644
+--- a/lib/libc/posix1e/acl_support_nfs4.c
++++ b/lib/libc/posix1e/acl_support_nfs4.c
+@@ -73,6 +73,33 @@ struct flagnames_struct a_access_masks[] =
+      { ACL_MODIFY_SET, "modify_set", '\0'},
+      { ACL_READ_SET, "read_set", '\0'},
+      { ACL_WRITE_SET, "write_set", '\0'},
++     { ACL_AFS_LOCK, "afs_lock", '\0'},
++     { ACL_AFS_A, "afs_A", '\0'},
++     { ACL_AFS_B, "afs_B", '\0'},
++     { ACL_AFS_C, "afs_C", '\0'},
++     { ACL_AFS_D, "afs_D", '\0'},
++     { ACL_AFS_E, "afs_E", '\0'},
++     { ACL_AFS_F, "afs_F", '\0'},
++     { ACL_AFS_G, "afs_G", '\0'},
++     { ACL_AFS_H, "afs_H", '\0'},
++     { 0, 0, 0}};
++
++/*
++ * The AFS rights in short form, with AFS's own letters, after a '+' at
++ * the end of the permissions: "rwxp--aARWcCos+k--------".  They are
++ * apart because A, C and D are taken above.  Nothing follows the
++ * permissions where no AFS right is set, so other ACLs read as before.
++ */
++static struct flagnames_struct a_afs_masks[] =
++    {{ ACL_AFS_LOCK, "afs_lock", 'k'},
++     { ACL_AFS_A, "afs_A", 'A'},
++     { ACL_AFS_B, "afs_B", 'B'},
++     { ACL_AFS_C, "afs_C", 'C'},
++     { ACL_AFS_D, "afs_D", 'D'},
++     { ACL_AFS_E, "afs_E", 'E'},
++     { ACL_AFS_F, "afs_F", 'F'},
++     { ACL_AFS_G, "afs_G", 'G'},
++     { ACL_AFS_H, "afs_H", 'H'},
+      { 0, 0, 0}};
+ 
+ static const char *
+@@ -221,10 +248,19 @@ int
+ _nfs4_format_access_mask(char *str, size_t size, acl_perm_t var, int verbose)
+ {
+ 
++	size_t off;
++
+ 	if (verbose)
+ 		return (format_flags_verbose(str, size, var, a_access_masks));
+ 
+-	return (format_flags_compact(str, size, var, a_access_masks));
++	format_flags_compact(str, size, var, a_access_masks);
++	if ((var & ACL_AFS_BITS) == 0)
++		return (0);
++	off = strlen(str);
++	assert(off + 1 < size);
++	str[off] = '+';
++	return (format_flags_compact(str + off + 1, size - off - 1, var,
++	    a_afs_masks));
+ }
+ 
+ int
+@@ -248,11 +284,26 @@ _nfs4_parse_access_mask(const char *str, acl_perm_t *perms)
+ 	int error, try_compact;
+ 	int tmpperms;
+ 
++	int afsperms = 0;
++	char *base, *afs;
++
+ 	error = parse_flags_verbose(str, &tmpperms, a_access_masks,
+ 	    "access permissions", &try_compact);
+-	if (error && try_compact)
+-		error = parse_flags_compact(str, &tmpperms,
++	if (error && try_compact) {
++		base = strdup(str);
++		if (base == NULL)
++			return (-1);
++		afs = strchr(base, '+');
++		if (afs != NULL)
++			*afs++ = '\0';
++		error = parse_flags_compact(base, &tmpperms,
+ 		    a_access_masks, "access permissions");
++		if (error == 0 && afs != NULL)
++			error = parse_flags_compact(afs, &afsperms,
++			    a_afs_masks, "access permissions");
++		free(base);
++		tmpperms |= afsperms;
++	}
+ 
+ 	*perms = tmpperms;
+ 
+diff --git a/sys/sys/acl.h b/sys/sys/acl.h
+index d4770667fcf..1c5d62c6f85 100644
+--- a/sys/sys/acl.h
++++ b/sys/sys/acl.h
+@@ -236,6 +236,27 @@ typedef void *acl_t;
+ 
+ #define	ACL_NFS4_PERM_BITS	ACL_FULL_SET
+ 
++/*
++ * AFS rights with no NFSv4 counterpart: the lock right (k) and the
++ * rights A to H, which AFS leaves to a site to give meaning to.  Only
++ * a file system that keeps them takes them; they are not part of
++ * ACL_NFS4_PERM_BITS, and acl_nfs4_check() refuses them.  OpenZFS keeps
++ * them under aclscope=directory.  NFSv4 has no bits for them, and the
++ * NFS server does not send them.
++ */
++#define	ACL_AFS_LOCK		0x00010000
++#define	ACL_AFS_A		0x00020000
++#define	ACL_AFS_B		0x00040000
++#define	ACL_AFS_C		0x00080000
++#define	ACL_AFS_D		0x00100000
++#define	ACL_AFS_E		0x00200000
++#define	ACL_AFS_F		0x00400000
++#define	ACL_AFS_G		0x00800000
++#define	ACL_AFS_H		0x01000000
++
++#define	ACL_AFS_BITS		(ACL_AFS_LOCK | ACL_AFS_A | ACL_AFS_B | \
++    ACL_AFS_C | ACL_AFS_D | ACL_AFS_E | ACL_AFS_F | ACL_AFS_G | ACL_AFS_H)
++
+ /*
+  * Possible entry_id values for acl_get_entry(3).
+  */

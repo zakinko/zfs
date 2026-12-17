@@ -1,0 +1,77 @@
+name: aclscope-afs
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: aclscope-afs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # after: the branch.  before: the FreeBSD module and the header from
+  # before the AFS rights, to show their tests failing without them.
+  # Both build setfacl and getfacl with the libc change from
+  # zakinko/freebsd-src acl-afs-bits.
+  freebsd:
+    name: freebsd-${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [after, before]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+      - name: Take the FreeBSD side from before
+        if: matrix.what == 'before'
+        run: |
+          B=$(git log --format=%H -1 --grep='^FreeBSD: keep the AFS rights')
+          git checkout $B~1 -- module/os/freebsd include/sys/zfs_acl.h
+          git status --short
+      - name: Start FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          sync: rsync
+          copyback: false
+          nat: |
+            "2049": "2049"
+      - name: Build and load
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-afs-build.sh ${{ matrix.what }}
+      - name: ZTS
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-afs-zts.sh ${{ matrix.what }}
+      - name: NFS server
+        if: matrix.what == 'after'
+        shell: freebsd {0}
+        run: |
+          cd $GITHUB_WORKSPACE
+          sh .github/workflows/scripts/aclscope-afs-nfs-server.sh
+      - name: NFS client
+        if: matrix.what == 'after'
+        run: bash .github/workflows/scripts/aclscope-afs-nfs-client.sh
+      - name: Collect
+        if: always()
+        shell: freebsd {0}
+        run: |
+          mkdir -p /root/out
+          cp -R /var/tmp/aclscope-out/. /root/out/ 2>/dev/null || true
+      - name: Fetch results
+        if: always()
+        run: |
+          mkdir -p out
+          scp -r freebsd:/root/out/. out/ || true
+          cp -R /tmp/aclscope-client/. out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aclscope-afs-${{ matrix.what }}
+          path: out
