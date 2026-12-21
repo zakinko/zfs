@@ -523,6 +523,7 @@ ZTS_SCRIPT_FILES = \
 	functional/acl/off/posixmode.ksh \
 	functional/acl/off/setup.ksh \
 	functional/acl/nfsv4/cleanup.ksh \
+	functional/acl/nfsv4/nfsv4_mode_named.ksh \
 	functional/acl/nfsv4/nfsv4_mode_write.ksh \
 	functional/acl/nfsv4/setup.ksh \
 	functional/acl/posix/cleanup.ksh \
