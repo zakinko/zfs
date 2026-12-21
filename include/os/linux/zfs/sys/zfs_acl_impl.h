@@ -47,7 +47,7 @@ int zfs_aclset_common(struct znode *, zfs_acl_t *, cred_t *, dmu_tx_t *);
 int zfs_znode_acl_version(struct znode *);
 zfs_acl_t *zfs_acl_alloc(int);
 zfs_acl_node_t *zfs_acl_node_alloc(size_t);
-uint64_t zfs_mode_compute(uint64_t, zfs_acl_t *,
+uint64_t zfs_mode_compute(struct zfsvfs *, uint64_t, zfs_acl_t *,
     uint64_t *, uint64_t, uint64_t);
 int zfs_acl_chown_setattr(struct znode *);
 

@@ -893,9 +893,10 @@ zfs_set_ace(zfs_acl_t *aclp, void *acep, uint32_t access_mask,
  * Determine mode of file based on ACL.
  */
 uint64_t
-zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
+zfs_mode_compute(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
     uint64_t *pflags, uint64_t fuid, uint64_t fgid)
 {
+	boolean_t	fold;
 	int		entry_type;
 	mode_t		mode;
 	mode_t		seen = 0;
@@ -908,6 +909,8 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 	boolean_t	an_exec_denied = B_FALSE;
 
 	mode = (fmode & (S_IFMT | S_ISUID | S_ISGID | S_ISVTX));
+
+	fold = (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4);
 
 	while ((acep = zfs_acl_next_ace(aclp, acep, &who,
 	    &access_mask, &iflags, &type))) {
@@ -924,14 +927,15 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 			continue;
 
 		/*
-		 * An entry naming the owner or the owning group counts as
-		 * owner@ or group@ here, which RFC 8881 6.3.2 does not do.
-		 * Linux decides access from i_mode in generic_permission(),
-		 * so a deny naming the owning group has to clear the group
-		 * bits, or its members are let in.
+		 * RFC 8881 6.3.2 takes the bits from owner@ and group@
+		 * alone.  Where NFSv4 ACLs are not enforced, Linux decides
+		 * access from i_mode in generic_permission(), so an entry
+		 * naming the owner or the owning group still counts as
+		 * owner@ or group@: a deny naming the owning group has to
+		 * clear the group bits, or its members are let in.
 		 */
-		if (entry_type == ACE_OWNER || (entry_type == 0 &&
-		    who == fuid)) {
+		if (entry_type == ACE_OWNER || (fold &&
+		    entry_type == 0 && who == fuid)) {
 			if ((access_mask & ACE_READ_DATA) &&
 			    (!(seen & S_IRUSR))) {
 				seen |= S_IRUSR;
@@ -961,7 +965,8 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 				}
 			}
 		} else if (entry_type == OWNING_GROUP ||
-		    (entry_type == ACE_IDENTIFIER_GROUP && who == fgid)) {
+		    (fold && entry_type == ACE_IDENTIFIER_GROUP &&
+		    who == fgid)) {
 			if ((access_mask & ACE_READ_DATA) &&
 			    (!(seen & S_IRGRP))) {
 				seen |= S_IRGRP;
@@ -1224,7 +1229,7 @@ zfs_acl_chown_setattr(znode_t *zp)
 	error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE);
 	if (error == 0 && aclp->z_acl_count > 0)
 		zp->z_mode = ZTOI(zp)->i_mode =
-		    zfs_mode_compute(zp->z_mode, aclp,
+		    zfs_mode_compute(ZTOZSB(zp), zp->z_mode, aclp,
 		    &zp->z_pflags, KUID_TO_SUID(ZTOI(zp)->i_uid),
 		    KGID_TO_SGID(ZTOI(zp)->i_gid));
 
@@ -1408,7 +1413,7 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 
 	mode = zp->z_mode;
 
-	mode = zfs_mode_compute(mode, aclp, &zp->z_pflags,
+	mode = zfs_mode_compute(zfsvfs, mode, aclp, &zp->z_pflags,
 	    KUID_TO_SUID(ZTOI(zp)->i_uid), KGID_TO_SGID(ZTOI(zp)->i_gid));
 
 	zp->z_mode = ZTOI(zp)->i_mode = mode;
@@ -1973,7 +1978,7 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 	}
 
 	if (inherited || vsecp) {
-		acl_ids->z_mode = zfs_mode_compute(acl_ids->z_mode,
+		acl_ids->z_mode = zfs_mode_compute(zfsvfs, acl_ids->z_mode,
 		    acl_ids->z_aclp, &acl_ids->z_aclp->z_hints,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
 		if (ace_trivial_common(acl_ids->z_aclp, 0, zfs_ace_walk) == 0)
