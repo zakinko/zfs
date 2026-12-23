@@ -2456,9 +2456,10 @@ spa_preferred_class(spa_t *spa, const zio_t *zio)
 	/*
 	 * Allocations fall back from the dedup class to the special class
 	 * to the normal class, and from the cold class to the other two.  The
-	 * normal class is the last resort: a block there has either failed in the other classes already or
-	 * never belonged in them, so the caller must gang it rather than
-	 * fall back again, or it would bounce between the classes forever.
+	 * normal class is the last resort: a block there has either failed in
+	 * the other classes already or never belonged in them, so the caller
+	 * must gang it rather than fall back again, or it would bounce between
+	 * the classes forever.
 	 */
 	if (mc == spa_normal_class(spa))
 		return (mc);
