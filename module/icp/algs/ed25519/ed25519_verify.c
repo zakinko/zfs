@@ -53,8 +53,9 @@
 //
 // This is the part of Monocypher 4.0.3 that checks an Ed25519 signature,
 // as it is upstream.  Only the following was changed: the functions that
-// are not needed for the check were left out, what is left is static, and
-// the headers and integer types come from the kernel where there is one.
+// are not needed for the check were left out, what is left is static, the
+// headers and integer types come from the kernel where there is one, and
+// P_W_WIDTH is 2 instead of 3 to stay below 1024 bytes of kernel stack.
 // The SHA-512 comes from the ICP.  See module/icp/algs/ed25519/README.
 //
 
@@ -1052,7 +1053,7 @@ static int slide_step(slide_ctx *ctx, int width, int i, const u8 scalar[32])
 	return i == ctx->next_index ? ctx->next_digit: 0;
 }
 
-#define P_W_WIDTH 3 // Affects the size of the stack
+#define P_W_WIDTH 2 // Affects the size of the stack
 #define B_W_WIDTH 5 // Affects the size of the binary
 #define P_W_SIZE  (1<<(P_W_WIDTH-2))
 
