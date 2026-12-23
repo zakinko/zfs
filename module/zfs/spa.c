@@ -1828,6 +1828,9 @@ spa_activate(spa_t *spa, spa_mode_t mode)
 	    "special_embedded_log", msp, B_TRUE);
 	spa->spa_dedup_class = metaslab_class_create(spa, "dedup",
 	    msp, B_FALSE);
+	spa->spa_cold_class = metaslab_class_create(spa, "cold",
+	    msp, B_FALSE);
+	spa->spa_cold_resume_time = 0;
 
 	/* Try to create a covering process */
 	mutex_enter(&spa->spa_proc_lock);
@@ -2009,6 +2012,9 @@ spa_deactivate(spa_t *spa)
 
 	metaslab_class_destroy(spa->spa_dedup_class);
 	spa->spa_dedup_class = NULL;
+
+	metaslab_class_destroy(spa->spa_cold_class);
+	spa->spa_cold_class = NULL;
 
 	/*
 	 * If this was part of an import or the open otherwise failed, we may
@@ -2812,7 +2818,7 @@ spa_healthy_core_tvds(spa_t *spa)
 
 	for (uint64_t i = 0; i < rvd->vdev_children; i++) {
 		vdev_t *vd = rvd->vdev_child[i];
-		if (vd->vdev_islog)
+		if (vd->vdev_islog || vdev_is_cold(vd))
 			continue;
 		if (vdev_is_concrete(vd) && !vdev_is_dead(vd))
 			tvds++;
@@ -6103,7 +6109,7 @@ spa_ld_checkpoint_rewind(spa_t *spa)
 				break;
 
 			if (vd->vdev_ms_array == 0 || vd->vdev_islog ||
-			    !vdev_is_concrete(vd))
+			    vdev_is_cold(vd) || !vdev_is_concrete(vd))
 				continue;
 
 			svd[svdcount++] = vd;
@@ -7355,6 +7361,7 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	boolean_t has_features;
 	boolean_t has_encryption;
 	boolean_t has_allocclass;
+	boolean_t has_cold_class;
 	boolean_t has_draid;
 	boolean_t has_draid_fdomains;
 	boolean_t has_anyraid;
@@ -7404,6 +7411,7 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 	has_features = B_FALSE;
 	has_encryption = B_FALSE;
 	has_allocclass = B_FALSE;
+	has_cold_class = B_FALSE;
 	has_draid = B_FALSE;
 	has_draid_fdomains = B_FALSE;
 	has_anyraid = B_FALSE;
@@ -7418,6 +7426,8 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 				has_encryption = B_TRUE;
 			if (feat == SPA_FEATURE_ALLOCATION_CLASSES)
 				has_allocclass = B_TRUE;
+			if (feat == SPA_FEATURE_COLD_CLASS)
+				has_cold_class = B_TRUE;
 			if (feat == SPA_FEATURE_DRAID)
 				has_draid = B_TRUE;
 			if (feat == SPA_FEATURE_DRAID_FAIL_DOMAINS)
@@ -7437,7 +7447,9 @@ spa_create(const char *pool, nvlist_t *nvroot, nvlist_t *props,
 			return (error);
 		}
 	}
-	if (!has_allocclass && zfs_special_devs(nvroot, NULL)) {
+	if ((!has_allocclass && zfs_special_devs(nvroot, NULL)) ||
+	    (!has_cold_class &&
+	    zfs_special_devs(nvroot, VDEV_ALLOC_BIAS_COLD))) {
 		spa_deactivate(spa);
 		spa_remove(spa);
 		spa_namespace_exit(FTAG);
@@ -10340,6 +10352,7 @@ spa_async_thread(void *arg)
 		old_space = metaslab_class_get_space(spa_normal_class(spa));
 		old_space += metaslab_class_get_space(spa_special_class(spa));
 		old_space += metaslab_class_get_space(spa_dedup_class(spa));
+		old_space += metaslab_class_get_space(spa_cold_class(spa));
 		old_space += metaslab_class_get_space(
 		    spa_embedded_log_class(spa));
 		old_space += metaslab_class_get_space(
@@ -10350,6 +10363,7 @@ spa_async_thread(void *arg)
 		new_space = metaslab_class_get_space(spa_normal_class(spa));
 		new_space += metaslab_class_get_space(spa_special_class(spa));
 		new_space += metaslab_class_get_space(spa_dedup_class(spa));
+		new_space += metaslab_class_get_space(spa_cold_class(spa));
 		new_space += metaslab_class_get_space(
 		    spa_embedded_log_class(spa));
 		new_space += metaslab_class_get_space(
@@ -11263,6 +11277,7 @@ spa_sync_adjust_vdev_max_queue_depth(spa_t *spa)
 	metaslab_class_balance(spa_normal_class(spa), B_TRUE);
 	metaslab_class_balance(spa_special_class(spa), B_TRUE);
 	metaslab_class_balance(spa_dedup_class(spa), B_TRUE);
+	metaslab_class_balance(spa_cold_class(spa), B_TRUE);
 }
 
 static void
@@ -11409,7 +11424,7 @@ spa_select_uberblock_vdevs(spa_t *spa, vdev_t **svd, uint64_t txg)
 			boolean_t dup = B_FALSE;
 
 			if (vd->vdev_ms_array == 0 || vd->vdev_islog ||
-			    !vdev_is_concrete(vd))
+			    vdev_is_cold(vd) || !vdev_is_concrete(vd))
 				continue;
 
 			if (pass == 0 && !txg_list_member(
@@ -11653,6 +11668,7 @@ spa_sync(spa_t *spa, uint64_t txg)
 	/* Embedded log classes have only one metaslab per vdev. */
 	metaslab_class_evict_old(spa->spa_special_class, txg);
 	metaslab_class_evict_old(spa->spa_dedup_class, txg);
+	metaslab_class_evict_old(spa->spa_cold_class, txg);
 
 	spa_sync_close_syncing_log_sm(spa);
 
