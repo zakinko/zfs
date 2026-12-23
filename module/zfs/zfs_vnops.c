@@ -1343,8 +1343,8 @@ out:
  *		off	- Offset of the range to rewrite.
  *		len	- Length of the range to rewrite.
  *		flags	- Random rewrite parameters.
- *		arg	- Time that divides cold from warm, or 0.
- *		arg	- flags-specific argument.
+ *		arg	- With a flag to or from the cold class, the time
+ *			  that divides cold from warm, or 0.
  *
  *	RETURN:	0 if success
  *		error code if failure

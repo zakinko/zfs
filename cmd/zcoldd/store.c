@@ -32,9 +32,10 @@
  * durable.  So a write is safe on return from the flush whether or not the
  * store can be reached, provided the state directory survives.
  *
- * The first and the last chunk hold the labels of the vdev.  They are pinned:
- * uploaded like the others, but always kept in the stage, so that the vdev can
- * be opened while the store is away.
+ * The chunks at either end hold the labels of the vdev, and the partition table
+ * around it if there is one.  They are pinned: uploaded like the others, but
+ * always kept in the stage, so that the vdev can be opened while the store is
+ * away.
  *
  * Locking: st_lock covers all that is in memory.  st_maplock serializes the
  * writers of the map file and is taken before st_lock.  I/O happens without
@@ -84,6 +85,8 @@
 #define	RELIST_SECS	60	/* at least, between searches for orphans */
 #define	WRITE_WAIT_SECS	5	/* for room in the stage */
 #define	PIN_DELAY_SECS	60	/* pinned chunks are rewritten often */
+#define	PINNED_FIRST	1	/* chunks */
+#define	PINNED_LAST	3	/* zpool leaves 8 MiB behind its partition */
 #define	ORPHANS_MAX	4096	/* to delete in one go */
 
 typedef uint64_t bmap_t[BMAP_SIZE / 8];
@@ -1212,7 +1215,7 @@ chunk_upload(uploader_t *u, chunk_t *c)
 
 /*
  * The next chunk to upload.  The queue is in order of time but for the pinned
- * chunks, of which there are two.
+ * chunks, of which there are few.
  */
 static chunk_t *
 queue_next(void)
@@ -1600,7 +1603,8 @@ chunk_init(chunk_t *c)
 {
 	uint64_t idx = c - st.st_chunks;
 
-	c->c_pinned = idx == 0 || idx == st.st_nchunks - 1;
+	c->c_pinned = idx < PINNED_FIRST ||
+	    idx >= st.st_nchunks - PINNED_LAST;
 	if (c->c_trygen < c->c_rec.mr_gen)
 		c->c_trygen = c->c_rec.mr_gen;
 	if (!c->c_pinned)
@@ -1720,11 +1724,13 @@ state_recover(s3_t *s3)
 		st.st_chunks[i].c_lost = 1;
 	if (store_relist(s3) != 0)
 		return (-1);
-	for (uint64_t i = 0; i < st.st_nchunks; i++)
-		chunk_init(&st.st_chunks[i]);
-	if (pinned_fetch(s3, &st.st_chunks[0]) != 0 ||
-	    pinned_fetch(s3, &st.st_chunks[st.st_nchunks - 1]) != 0)
-		return (-1);
+	for (uint64_t i = 0; i < st.st_nchunks; i++) {
+		chunk_t *c = &st.st_chunks[i];
+
+		chunk_init(c);
+		if (c->c_pinned && pinned_fetch(s3, c) != 0)
+			return (-1);
+	}
 	return (store_flush() == 0 ? 0 : -1);
 }
 
