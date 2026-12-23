@@ -1190,7 +1190,7 @@ extern boolean_t spa_has_special(spa_t *spa);
 extern boolean_t spa_has_cold(spa_t *spa);
 extern boolean_t spa_cold_accepting(spa_t *spa);
 extern void spa_cold_write_failed(spa_t *spa);
-extern boolean_t spa_cold_eligible(const zio_prop_t *zp);
+extern boolean_t spa_cold_eligible(const struct zio_prop *zp);
 extern boolean_t bp_is_cold_sync(spa_t *spa, const blkptr_t *bp);
 extern boolean_t bp_is_cold(spa_t *spa, const blkptr_t *bp);
 extern boolean_t spa_is_root(spa_t *spa);
