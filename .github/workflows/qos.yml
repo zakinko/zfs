@@ -1,0 +1,48 @@
+name: qos
+on:
+  push:
+    branches: [qos-ci]
+concurrency:
+  group: qos-ci
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          .github/workflows/scripts/debian-user-deps.sh \
+            acl attr bc fio ksh libacl1-dev libaio-dev libattr1-dev \
+            libcurl4-openssl-dev libdevmapper-dev libelf-dev libffi-dev \
+            libmount-dev libpam0g-dev libselinux-dev libudev-dev lsscsi \
+            linux-headers-$(uname -r) pamtester parted python3-dev \
+            python3-setuptools python3-packaging quota strace sysstat \
+            xfslibs-dev xxhash mandoc parallel >/dev/null
+          uname -r; df -h / /mnt
+      - name: Build
+        run: |
+          ./autogen.sh >/dev/null 2>&1
+          ./configure --enable-debug --enable-debuginfo >configure.log || { tail -50 config.log; exit 1; }
+          make -j$(nproc) >make.log 2>&1 || { grep -n -B2 -A12 'error:\|Error ' make.log | head -200; exit 1; }
+          grep -n -A8 'warning:' make.log | head -60 || true
+          make cstyle mancheck testscheck
+      - name: Load
+        run: |
+          sudo ./scripts/zfs-helpers.sh -i >/dev/null
+          sudo ./scripts/zfs.sh
+          cat /sys/module/zfs/version
+          sudo mkdir -p /mnt/zts && sudo chmod 1777 /mnt/zts /mnt
+      - name: Tests
+        run: sh .github/qos/run.sh
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | grep -v audit | tail -150
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qos-linux
+          path: /mnt/zts/test_results
+          if-no-files-found: ignore
