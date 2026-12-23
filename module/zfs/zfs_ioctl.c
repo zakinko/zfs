@@ -4114,7 +4114,8 @@ zfs_ioc_create(const char *fsname, nvlist_t *innvl, nvlist_t *outnvl)
 					taskq_wait(spa->spa_zvol_taskq);
 					spa_close(spa, FTAG);
 				}
-				error2 = dsl_destroy_head_undo(fsname, undo_txg);
+				error2 = dsl_destroy_head_undo(fsname,
+				    undo_txg);
 			}
 		}
 	}
