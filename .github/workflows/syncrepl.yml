@@ -1,0 +1,70 @@
+name: syncrepl
+
+on:
+  push:
+    branches: [syncrepl-ci]
+
+concurrency:
+  group: syncrepl
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  two-vms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install dependencies
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends \
+            build-essential autoconf automake libtool gawk bison flex \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev \
+            libssl-dev libtirpc-dev libudev-dev uuid-dev zlib1g-dev \
+            libpam0g-dev libcurl4-openssl-dev gettext \
+            python3-dev python3-cffi python3-setuptools python3-packaging \
+            mandoc shellcheck devscripts pax-utils cppcheck \
+            linux-image-generic linux-headers-generic \
+            qemu-system-x86 busybox-static socat cpio zstd kmod \
+            procps iputils-ping
+        sudo udevadm control --reload || true
+        sudo chmod 666 /dev/kvm
+    - name: Configure
+      run: |
+        python3 .github/syncrepl/debug.patch.py
+        rel=$(ls /usr/src | sed -n 's/^linux-headers-\(.*-generic\)$/\1/p' |
+            sort -V | tail -1)
+        echo "rel=$rel" | tee -a "$GITHUB_ENV"
+        ./autogen.sh >/dev/null 2>&1
+        ./configure --enable-debug --prefix=/usr --libdir=/usr/lib \
+            --with-linux="/usr/src/linux-headers-$rel" >configure.log ||
+            { tail -30 configure.log config.log; exit 1; }
+    - name: Build
+      run: |
+        make -k -j"$(nproc)" --no-print-directory --silent 2>&1 |
+            grep -Ev '^  (CC|CCLD|LD|AR|GEN|MODPOST|BTF|CPPAS|OBJTOOL)' | tail -150
+        exit "${PIPESTATUS[0]}"
+    - name: Style
+      if: ${{ !cancelled() }}
+      run: |
+        make --no-print-directory --silent cstyle mancheck
+    - name: Make the initrd
+      run: |
+        sudo make install --silent >/dev/null
+        sudo depmod "$rel"
+        sudo ldconfig
+        sudo cp "/boot/vmlinuz-$rel" vmlinuz
+        sudo chmod 644 vmlinuz
+        sudo .github/syncrepl/mkinitrd.sh "$rel" "$PWD/initrd.gz"
+    - name: Test
+      timeout-minutes: 35
+      run: .github/syncrepl/test.sh "$PWD/vmlinuz" "$PWD/initrd.gz" "$PWD/run"
+    - name: Keep the consoles
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: consoles
+        path: run/*-console.log
