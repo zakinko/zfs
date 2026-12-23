@@ -51,6 +51,7 @@ COMMON_H = \
 	sys/dmu_tx.h \
 	sys/dmu_zfetch.h \
 	sys/dnode.h \
+	sys/dsl_approval.h \
 	sys/dsl_bookmark.h \
 	sys/dsl_crypt.h \
 	sys/dsl_dataset.h \
@@ -64,6 +65,7 @@ COMMON_H = \
 	sys/dsl_synctask.h \
 	sys/dsl_userhold.h \
 	sys/edonr.h \
+	sys/ed25519.h \
 	sys/efi_partition.h \
 	sys/frame.h \
 	sys/hkdf.h \
